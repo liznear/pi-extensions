@@ -178,28 +178,41 @@ function formatCommandDetail(
 	let detail = ""
 	if (commandType === "bash" && typeof params.command === "string") {
 		detail = params.command
+		if (typeof params.timeout === "number") {
+			detail += ` (timeout=${params.timeout})`
+		}
 	} else if (
 		["read", "write", "edit", "ls"].includes(commandType) &&
 		typeof params.path === "string"
 	) {
-		detail = params.path
-	} else if (commandType === "grep" && typeof params.pattern === "string") {
-		detail = params.pattern
-		if (typeof params.path === "string") {
-			detail += ` ${params.path}`
+		const parts = [params.path]
+		if (commandType === "read") {
+			if (typeof params.offset === "number")
+				parts.push(`offset=${params.offset}`)
+			if (typeof params.limit === "number") parts.push(`limit=${params.limit}`)
+		} else if (commandType === "ls") {
+			if (typeof params.limit === "number") parts.push(`limit=${params.limit}`)
 		}
+		detail = parts.join(" ")
+	} else if (commandType === "grep" && typeof params.pattern === "string") {
+		const parts = [params.pattern]
+		if (typeof params.path === "string") parts.push(params.path)
+		if (typeof params.glob === "string") parts.push(`--glob ${params.glob}`)
+		if (params.ignoreCase === true) parts.push("-i")
+		if (params.literal === true) parts.push("-F")
+		if (typeof params.context === "number") parts.push(`-C ${params.context}`)
+		if (typeof params.limit === "number") parts.push(`limit=${params.limit}`)
+		detail = parts.join(" ")
 	} else if (commandType === "find") {
 		const parts = []
 		if (typeof params.path === "string") parts.push(params.path)
 		if (typeof params.pattern === "string")
 			parts.push(`-name ${params.pattern}`)
+		if (typeof params.limit === "number") parts.push(`limit=${params.limit}`)
 		detail = parts.join(" ")
 	}
 	if (detail) {
 		detail = detail.replace(/\r?\n/g, " ").trim()
-		if (detail.length > 50) {
-			detail = `${detail.substring(0, 47)}...`
-		}
 	}
 	return detail
 }

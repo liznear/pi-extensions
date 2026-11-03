@@ -9,6 +9,7 @@ interface CommandRunArgs {
 	commands: Array<{
 		command_type: string
 		parameters: Record<string, unknown>
+		step?: number
 	}>
 }
 
@@ -20,6 +21,11 @@ interface CommandRunTool {
 		onUpdate: undefined,
 		context: { cwd: string },
 	) => Promise<AgentToolResult<unknown>>
+	renderCall: (
+		args: CommandRunArgs,
+		theme: typeof plainTheme,
+		context: { lastComponent: undefined },
+	) => { render: (width: number) => string[] }
 	renderResult: (
 		result: AgentToolResult<unknown>,
 		options: { expanded: boolean; isPartial: boolean },
@@ -74,5 +80,43 @@ describe("command_run rendering", () => {
 
 		expect(rendered).toContain(args.commands[0].parameters.command)
 		expect(rendered).toContain(expectedOutput)
+	})
+
+	it("shows the full command parameters in renderCall without truncating", () => {
+		const tool = registerCommandRunTool()
+		const longBashCommand = `echo "${"very-long-argument-".repeat(6)}"`
+		const longPath =
+			"some/very/deeply/nested/directory/structure/that/exceeds/fifty/characters/index.ts"
+		const args: CommandRunArgs = {
+			commands: [
+				{
+					command_type: "bash",
+					parameters: { command: longBashCommand, timeout: 5000 },
+				},
+				{
+					command_type: "read",
+					parameters: { path: longPath, offset: 10, limit: 50 },
+				},
+				{
+					command_type: "grep",
+					parameters: {
+						pattern: "searchPattern",
+						path: longPath,
+						glob: "*.ts",
+						ignoreCase: true,
+					},
+				},
+			],
+		}
+
+		const component = tool.renderCall(args, plainTheme, {
+			lastComponent: undefined,
+		})
+		const rendered = component.render(20_000).join("\n")
+
+		expect(rendered).toContain(`${longBashCommand} (timeout=5000)`)
+		expect(rendered).toContain(`${longPath} offset=10 limit=50`)
+		expect(rendered).toContain(`searchPattern ${longPath} --glob *.ts -i`)
+		expect(rendered).not.toContain("...")
 	})
 })

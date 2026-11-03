@@ -21,6 +21,7 @@ import {
 	matchesKey,
 	Text,
 	truncateToWidth,
+	visibleWidth,
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
@@ -108,17 +109,48 @@ const AskQuestionsParams = Type.Object({
 // Helpers
 // ============================================================
 
-/** Wrap a styled description across multiple terminal lines, indenting each. */
-function pushDescription(
+/** Wrap styled text across multiple terminal lines, indenting each line. */
+function pushWrapped(
 	add: (s: string) => void,
 	styledText: string,
 	indent: string,
 	width: number,
+	continuationIndent: string = indent,
 ) {
-	const contentWidth = Math.max(1, width - indent.length)
-	for (const line of wrapTextWithAnsi(styledText, contentWidth)) {
-		add(`${indent}${line}`)
+	const indentWidth = Math.max(
+		visibleWidth(indent),
+		visibleWidth(continuationIndent),
+	)
+	const contentWidth = Math.max(1, width - indentWidth)
+	const wrappedLines = wrapTextWithAnsi(styledText, contentWidth)
+	for (let i = 0; i < wrappedLines.length; i++) {
+		add(`${i === 0 ? indent : continuationIndent}${wrappedLines[i]}`)
 	}
+}
+
+/** Wrap an option label across multiple terminal lines with a hanging indent. */
+function pushOption(
+	add: (s: string) => void,
+	index: number,
+	label: string,
+	selected: boolean,
+	editing: boolean,
+	theme: { fg: (color: "accent" | "text", text: string) => string },
+	width: number,
+) {
+	const prefix = selected ? theme.fg("accent", "> ") : "  "
+	const color = selected || editing ? "accent" : "text"
+	const numberPrefix = `${index + 1}. `
+	const firstIndent = prefix + theme.fg(color, numberPrefix)
+	const continuationIndent = " ".repeat(2 + numberPrefix.length)
+	const suffix = editing ? " ✎" : ""
+	pushWrapped(
+		add,
+		theme.fg(color, `${label}${suffix}`),
+		firstIndent,
+		width,
+		continuationIndent,
+	)
 }
 
 // ============================================================
@@ -218,30 +250,25 @@ async function askSingleQuestion(
 			const add = (s: string) => lines.push(truncateToWidth(s, width))
 
 			add(theme.fg("accent", "─".repeat(width)))
-			add(theme.fg("text", ` ${question}`))
+			pushWrapped(add, theme.fg("text", question), " ", width)
 			lines.push("")
 
 			for (let i = 0; i < allOptions.length; i++) {
 				const opt = allOptions[i]
 				const selected = i === optionIndex
 				const isOther = opt.isOther === true
-				const prefix = selected ? theme.fg("accent", "> ") : "  "
-
-				if (isOther && editMode) {
-					add(prefix + theme.fg("accent", `${i + 1}. ${opt.label} ✎`))
-				} else if (selected) {
-					add(prefix + theme.fg("accent", `${i + 1}. ${opt.label}`))
-				} else {
-					add(`  ${theme.fg("text", `${i + 1}. ${opt.label}`)}`)
-				}
+				pushOption(
+					add,
+					i,
+					opt.label,
+					selected,
+					isOther && editMode,
+					theme,
+					width,
+				)
 
 				if (opt.description) {
-					pushDescription(
-						add,
-						theme.fg("muted", opt.description),
-						"     ",
-						width,
-					)
+					pushWrapped(add, theme.fg("muted", opt.description), "     ", width)
 				}
 			}
 
@@ -255,9 +282,19 @@ async function askSingleQuestion(
 
 			lines.push("")
 			if (editMode) {
-				add(theme.fg("dim", " Enter to submit • Esc to go back"))
+				pushWrapped(
+					add,
+					theme.fg("dim", "Enter to submit • Esc to go back"),
+					" ",
+					width,
+				)
 			} else {
-				add(theme.fg("dim", " ↑↓ navigate • Enter to select • Esc to cancel"))
+				pushWrapped(
+					add,
+					theme.fg("dim", "↑↓ navigate • Enter to select • Esc to cancel"),
+					" ",
+					width,
+				)
 			}
 			add(theme.fg("accent", "─".repeat(width)))
 
@@ -462,30 +499,27 @@ async function askMultipleQuestions(
 					? theme.bg("selectedBg", theme.fg("text", submitText))
 					: theme.fg(canSubmit ? "success" : "dim", submitText)
 				tabs.push(`${submitStyled} →`)
-				add(` ${tabs.join("")}`)
+				pushWrapped(add, tabs.join(""), " ", width)
 				lines.push("")
 
 				// Content
 				if (inputMode && q) {
-					add(theme.fg("text", ` ${q.question}`))
+					pushWrapped(add, theme.fg("text", q.question), " ", width)
 					lines.push("")
 					for (let i = 0; i < opts.length; i++) {
 						const opt = opts[i]
 						const selected = i === optionIndex
-						const prefix = selected ? theme.fg("accent", "> ") : "  "
-						if (opt.isOther && inputMode) {
-							add(prefix + theme.fg("accent", `${i + 1}. ${opt.label} ✎`))
-						} else {
-							add(
-								prefix +
-									theme.fg(
-										selected ? "accent" : "text",
-										`${i + 1}. ${opt.label}`,
-									),
-							)
-						}
+						pushOption(
+							add,
+							i,
+							opt.label,
+							selected,
+							Boolean(opt.isOther && inputMode),
+							theme,
+							width,
+						)
 						if (opt.description) {
-							pushDescription(
+							pushWrapped(
 								add,
 								theme.fg("muted", opt.description),
 								"     ",
@@ -499,7 +533,12 @@ async function askMultipleQuestions(
 						add(` ${line}`)
 					}
 					lines.push("")
-					add(theme.fg("dim", " Enter to submit • Esc to cancel"))
+					pushWrapped(
+						add,
+						theme.fg("dim", "Enter to submit • Esc to cancel"),
+						" ",
+						width,
+					)
 				} else if (currentTab === questions.length) {
 					add(theme.fg("accent", theme.bold(" Ready to submit")))
 					lines.push("")
@@ -507,8 +546,11 @@ async function askMultipleQuestions(
 						const answer = answers.get(question.id)
 						if (answer) {
 							const prefix = answer.wasCustom ? "(wrote) " : ""
-							add(
-								`${theme.fg("muted", ` ${question.id}: `)}${theme.fg("text", prefix + answer.answer)}`,
+							pushWrapped(
+								add,
+								`${theme.fg("muted", `${question.id}: `)}${theme.fg("text", prefix + answer.answer)}`,
+								" ",
+								width,
 							)
 						}
 					}
@@ -520,24 +562,22 @@ async function askMultipleQuestions(
 							.filter((q) => !answers.has(q.id))
 							.map((q) => q.id)
 							.join(", ")
-						add(theme.fg("warning", ` Unanswered: ${missing}`))
+						pushWrapped(
+							add,
+							theme.fg("warning", `Unanswered: ${missing}`),
+							" ",
+							width,
+						)
 					}
 				} else if (q) {
-					add(theme.fg("text", ` ${q.question}`))
+					pushWrapped(add, theme.fg("text", q.question), " ", width)
 					lines.push("")
 					for (let i = 0; i < opts.length; i++) {
 						const opt = opts[i]
 						const selected = i === optionIndex
-						const prefix = selected ? theme.fg("accent", "> ") : "  "
-						add(
-							prefix +
-								theme.fg(
-									selected ? "accent" : "text",
-									`${i + 1}. ${opt.label}`,
-								),
-						)
+						pushOption(add, i, opt.label, selected, false, theme, width)
 						if (opt.description) {
-							pushDescription(
+							pushWrapped(
 								add,
 								theme.fg("muted", opt.description),
 								"     ",
@@ -549,11 +589,14 @@ async function askMultipleQuestions(
 
 				lines.push("")
 				if (!inputMode) {
-					add(
+					pushWrapped(
+						add,
 						theme.fg(
 							"dim",
-							" Tab/←→ navigate • ↑↓ select • Enter confirm • Esc cancel",
+							"Tab/←→ navigate • ↑↓ select • Enter confirm • Esc cancel",
 						),
+						" ",
+						width,
 					)
 				}
 				add(theme.fg("accent", "─".repeat(width)))
@@ -854,7 +897,15 @@ export default function askUser(pi: ExtensionAPI) {
 			let text = theme.fg("toolTitle", theme.bold("ask_questions "))
 			text += theme.fg("muted", `${count} question${count !== 1 ? "s" : ""}`)
 			if (ids) {
-				text += theme.fg("dim", ` (${truncateToWidth(ids, 40)})`)
+				text += theme.fg("dim", ` (${ids})`)
+			}
+			for (const q of qs) {
+				text += `\n  ${theme.fg("accent", `${q.id}:`)} ${theme.fg("muted", q.question)}`
+				const opts = Array.isArray(q.options) ? q.options : []
+				if (opts.length) {
+					const labels = opts.map((o: QuestionOption) => o.label)
+					text += `\n${theme.fg("dim", `    Options: ${labels.join(", ")}`)}`
+				}
 			}
 			return new Text(text, 0, 0)
 		},
