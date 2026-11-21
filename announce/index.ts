@@ -8,23 +8,14 @@
  * Ghostty, WezTerm, ...; `tmux rename-window` under tmux; `screen -X title`
  * under GNU screen) and restored once the agent settles.
  *
- * Three levels of persuasion (plus off):
- *   - "encourage": `promptSnippet`/`promptGuidelines` instruct the model to
- *     call announce before each batch of work. Zero overhead, no blocking.
- *   - "nag": encourage plus an ephemeral reminder appended to the next LLM
- *     request once `nagAfterToolCalls` tool calls have run since the last
- *     announce (Claude Code-style nag injection; nothing is blocked and the
- *     reminder never lands in the persisted transcript).
- *   - "enforce": additionally gates every other tool call. If the model has
- *     not called announce since the user's last prompt, or has run more than
- *     `maxToolCalls` tool calls since its last announce, the next tool call is
- *     blocked with a reason telling the model to announce first.
- *   - "off": the tool is deactivated entirely.
+ * Prompt instructions ask the model to announce before each batch of work.
+ * Once `nagAfterToolCalls` tool calls have run since the last announce, an
+ * ephemeral reminder is appended to the next LLM request.
  *
- * Configuration (project-local `<cwd>/.pi/announce.json` overrides global
- * `~/.pi/agent/announce.json`; the `PI_ANNOUNCE_MODE` env var overrides both):
+ * Project-local `<cwd>/.pi/announce.json` overrides global
+ * `~/.pi/agent/announce.json`:
  *
- *   { "mode": "nag", "nagAfterToolCalls": 3, "maxToolCalls": 3, "tabTitle": true }
+ *   { "nagAfterToolCalls": 3, "tabTitle": true }
  */
 
 import { existsSync, readFileSync } from "node:fs"
@@ -38,17 +29,12 @@ import { Text } from "@earendil-works/pi-tui"
 import { Type } from "typebox"
 
 const TOOL_NAME = "announce"
-const ENV_VAR = "PI_ANNOUNCE_MODE"
 // Default pi config dir. Newer pi versions export CONFIG_DIR_NAME; hardcode
 // here for cross-version compatibility (same as auto-title).
 const PROJECT_CONFIG_DIR = ".pi"
 const CONFIG_FILE_NAME = "announce.json"
 const GLOBAL_CONFIG_PATH = join(homedir(), ".pi", "agent", "announce.json")
 
-const DEFAULT_MODE: Mode = "enforce"
-const DEFAULT_MAX_TOOL_CALLS = 3
-const MIN_MAX_TOOL_CALLS = 1
-const MAX_MAX_TOOL_CALLS = 50
 const DEFAULT_NAG_AFTER_TOOL_CALLS = 3
 const MIN_NAG_AFTER_TOOL_CALLS = 1
 const MAX_NAG_AFTER_TOOL_CALLS = 50
@@ -56,11 +42,7 @@ const MAX_INTENTION_CHARS = 110
 const MAX_TRANSCRIPT_CHARS = 80
 const MAX_TAB_TITLE_CHARS = 60
 
-type Mode = "off" | "encourage" | "nag" | "enforce"
-
 type Config = {
-	mode?: Mode
-	maxToolCalls?: number
 	nagAfterToolCalls?: number
 	tabTitle?: boolean
 }
@@ -87,30 +69,6 @@ function loadConfig(ctx: ExtensionContext): Config {
 	return { ...globalCfg, ...projectCfg }
 }
 
-function resolveMode(config: Config): Mode {
-	const fromEnv = process.env[ENV_VAR]?.trim().toLowerCase()
-	if (
-		fromEnv === "off" ||
-		fromEnv === "encourage" ||
-		fromEnv === "nag" ||
-		fromEnv === "enforce"
-	) {
-		return fromEnv
-	}
-	return config.mode ?? DEFAULT_MODE
-}
-
-function resolveMaxToolCalls(config: Config): number {
-	const raw = config.maxToolCalls
-	if (typeof raw !== "number" || !Number.isFinite(raw)) {
-		return DEFAULT_MAX_TOOL_CALLS
-	}
-	return Math.min(
-		MAX_MAX_TOOL_CALLS,
-		Math.max(MIN_MAX_TOOL_CALLS, Math.trunc(raw)),
-	)
-}
-
 function resolveNagAfterToolCalls(config: Config): number {
 	const raw = config.nagAfterToolCalls
 	if (typeof raw !== "number" || !Number.isFinite(raw)) {
@@ -127,48 +85,23 @@ function resolveTabTitle(config: Config): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Announce tracker (enforce gate + nag bookkeeping)
+// Announce tracker
 // ---------------------------------------------------------------------------
 
 export type AnnounceTracker = {
-	/** New user prompt (or session start): announce is required again. */
 	reset: () => void
-	/** The model called announce. */
-	announced: () => void
-	/**
-	 * Record a non-announce tool call. In enforce mode, returns a block
-	 * reason when the model must announce first; otherwise counts the call.
-	 */
-	gateToolCall: (config: Config) => string | undefined
-	/** Non-announce tool calls executed since the last announce. */
+	countToolCall: () => void
 	readonly toolCallsSinceAnnounce: number
 }
 
 export function createTracker(): AnnounceTracker {
-	// True at the start of a user turn: enforce mode requires an announce
-	// before the first tool call of the turn.
-	let announceRequired = true
 	let toolCallsSinceAnnounce = 0
 	return {
 		reset() {
-			announceRequired = true
 			toolCallsSinceAnnounce = 0
 		},
-		announced() {
-			announceRequired = false
-			toolCallsSinceAnnounce = 0
-		},
-		gateToolCall(config) {
-			if (resolveMode(config) === "enforce") {
-				if (
-					announceRequired ||
-					toolCallsSinceAnnounce >= resolveMaxToolCalls(config)
-				) {
-					return `Gated by ${TOOL_NAME}: call the ${TOOL_NAME} tool first with a one-line summary of what you are about to do, then retry this tool call.`
-				}
-			}
+		countToolCall() {
 			toolCallsSinceAnnounce++
-			return undefined
 		},
 		get toolCallsSinceAnnounce() {
 			return toolCallsSinceAnnounce
@@ -291,8 +224,6 @@ function runBestEffort(
 // ---------------------------------------------------------------------------
 
 export default function (pi: ExtensionAPI) {
-	// Gating + nag bookkeeping shared by the tool_call gate and the context
-	// nag injection.
 	const tracker = createTracker()
 
 	// --- Tab title ----------------------------------------------------------
@@ -344,27 +275,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	function syncToolActive(ctx: ExtensionContext): void {
-		const mode = resolveMode(loadConfig(ctx))
-		const active = pi.getActiveTools()
-		const has = active.includes(TOOL_NAME)
-		if (mode === "off" && has) {
-			pi.setActiveTools(active.filter((name) => name !== TOOL_NAME))
-		} else if (mode !== "off" && !has) {
-			pi.setActiveTools([...new Set([...active, TOOL_NAME])])
-		}
-	}
-
 	pi.on("session_start", (_event, ctx) => {
 		tracker.reset()
 		showIntention(ctx, undefined)
-		syncToolActive(ctx)
 		captureTmuxAutomaticRename()
 		restoreTabTitle(ctx)
 	})
 
-	// New user prompt: drop the stale intention and require a fresh announce
-	// before the first tool call of the turn (enforce mode).
 	pi.on("before_agent_start", (_event, ctx) => {
 		tracker.reset()
 		showIntention(ctx, undefined)
@@ -382,18 +299,11 @@ export default function (pi: ExtensionAPI) {
 		restoreTabTitle(ctx)
 	})
 
-	// Reset on the tool_call event (preflight runs in assistant source order)
-	// so sibling tool calls in the same batch pass the gate when announce
-	// precedes them.
-	pi.on("tool_call", async (event, ctx) => {
+	pi.on("tool_call", (event) => {
 		if (event.toolName === TOOL_NAME) {
-			tracker.announced()
-			return
-		}
-
-		const reason = tracker.gateToolCall(loadConfig(ctx))
-		if (reason !== undefined) {
-			return { block: true, reason }
+			tracker.reset()
+		} else {
+			tracker.countToolCall()
 		}
 	})
 
@@ -403,7 +313,6 @@ export default function (pi: ExtensionAPI) {
 	// the persisted transcript and is not sent again once announce is called.
 	pi.on("context", async (event, ctx) => {
 		const config = loadConfig(ctx)
-		if (resolveMode(config) !== "nag") return
 		if (tracker.toolCallsSinceAnnounce < resolveNagAfterToolCalls(config)) {
 			return
 		}

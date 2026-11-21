@@ -1,61 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { appendReminder, type ChatMessageLike, createTracker } from "../index"
 
-const ENV_VAR = "PI_ANNOUNCE_MODE"
-let savedEnv: string | undefined
-
-beforeEach(() => {
-	savedEnv = process.env[ENV_VAR]
-	delete process.env[ENV_VAR]
-})
-
-afterEach(() => {
-	if (savedEnv === undefined) delete process.env[ENV_VAR]
-	else process.env[ENV_VAR] = savedEnv
-})
-
 describe("createTracker", () => {
-	test("enforce gates the first tool call of a turn until announce", () => {
+	test("counts tool calls until reset", () => {
 		const tracker = createTracker()
-		expect(tracker.gateToolCall({ mode: "enforce" })).toMatch(
-			/^Gated by announce/,
-		)
-		tracker.announced()
-		expect(tracker.gateToolCall({ mode: "enforce" })).toBeUndefined()
-	})
-
-	test("enforce re-gates after maxToolCalls calls without announce", () => {
-		const tracker = createTracker()
-		tracker.announced()
-		const config = { mode: "enforce" as const, maxToolCalls: 2 }
-		expect(tracker.gateToolCall(config)).toBeUndefined()
-		expect(tracker.gateToolCall(config)).toBeUndefined()
-		expect(tracker.gateToolCall(config)).toMatch(/^Gated by announce/)
-	})
-
-	test("reset requires a fresh announce for the next turn", () => {
-		const tracker = createTracker()
-		tracker.announced()
-		expect(tracker.gateToolCall({ mode: "enforce" })).toBeUndefined()
+		tracker.countToolCall()
+		tracker.countToolCall()
+		expect(tracker.toolCallsSinceAnnounce).toBe(2)
 		tracker.reset()
-		expect(tracker.gateToolCall({ mode: "enforce" })).toMatch(
-			/^Gated by announce/,
-		)
-	})
-
-	test("nag mode never blocks but keeps counting tool calls", () => {
-		const tracker = createTracker()
-		for (let i = 0; i < 5; i++) {
-			expect(tracker.gateToolCall({ mode: "nag" })).toBeUndefined()
-		}
-		expect(tracker.toolCallsSinceAnnounce).toBe(5)
-	})
-
-	test("announce resets the counter", () => {
-		const tracker = createTracker()
-		tracker.gateToolCall({ mode: "nag" })
-		tracker.gateToolCall({ mode: "nag" })
-		tracker.announced()
 		expect(tracker.toolCallsSinceAnnounce).toBe(0)
 	})
 })

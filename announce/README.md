@@ -16,50 +16,31 @@ agent works instead of watching it grind through tool calls in silence.
 - The intention is also mirrored to the **terminal tab title** (the intention
   text itself)
   and restored when the agent settles (see below).
-- Two ways to make the LLM actually use it (see below).
 
-## Making the LLM call it
+## Reminders
 
-Pi offers three levels, selected via `mode`:
-
-| Mode         | Mechanism                                                                                                                                                                                                                                                                                   |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `encourage`  | Tool `promptSnippet` + `promptGuidelines` are injected into the system prompt ("call announce before each batch of work"). Soft only.                                                                                                                                                       |
-| `nag`        | Encourage plus a Claude Code-style nag: once more than `nagAfterToolCalls` tool calls have run since the last announce, a short reminder is appended (ephemerally, per request — never persisted to the transcript) to the next LLM request until the model announces. Nothing is blocked.  |
-| `enforce`    | Additionally intercepts every other tool call: if the LLM hasn't called `announce` since your last prompt, or has run more than `maxToolCalls` calls since its last announce, the call is **blocked** and the reason is returned to the model, forcing it to announce first.                |
-| `off`        | Tool deactivated entirely.                                                                                                                                                                                                                                                                  |
-
-Default is `enforce` with `maxToolCalls: 3`.
+The tool's prompt instructions ask the model to announce before each batch of
+work. After three tool calls without an announcement, the extension adds a
+reminder to each subsequent model request until the model announces or a new
+user turn starts. Tool calls continue normally, and the reminder stays out of
+the saved transcript.
 
 ## Configuration
 
-Resolved in this order (first match wins):
-
-1. **Env var:** `PI_ANNOUNCE_MODE` — `enforce` / `nag` / `encourage` / `off`
-2. **Project-local config:** `<cwd>/.pi/announce.json`
-3. **Global config:** `~/.pi/agent/announce.json`
-4. Default: `enforce`
-
-Config file shape:
+Project config at `<cwd>/.pi/announce.json` overrides global config at
+`~/.pi/agent/announce.json`.
 
 ```json
 {
- "mode": "nag",
  "nagAfterToolCalls": 3,
- "maxToolCalls": 3
+ "tabTitle": true
 }
 ```
 
-- `mode` — see table above.
-- `maxToolCalls` — in enforce mode, how many tool calls are allowed after each
-  announce before the next one is gated (default `3`, clamped to 1–50).
-- `nagAfterToolCalls` — in nag mode, how many tool calls may run after an
-  announce before the reminder starts being injected into LLM requests
-  (default `3`, clamped to 1–50).
-- `tabTitle` — set to `false` to stop mirroring the intention to the terminal
-  tab title (default `true`).
-
-Project-local config overrides global config.
+- `nagAfterToolCalls` sets how many tool calls trigger a reminder. The default
+  is 3, and values are clamped to 1–50.
+- `tabTitle` defaults to `true`. Set it to `false` to disable terminal tab title
+  mirroring.
 
 ## Tab title mirroring
 
