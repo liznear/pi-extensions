@@ -17,6 +17,7 @@ This repo is also a **Pi package**, so you can install it directly via `pi insta
 - `command-run`
 - `otty-integration`
 - `command-center`
+- `longrun`
 
 ## Install
 
@@ -57,7 +58,7 @@ Create symlinks from this repo into that folder:
 ```bash
 mkdir -p ~/.pi/agent/extensions
 
-for ext in ask-question announce auto-title bash-timeout custom-agents custom-footer explain mini-task command-run otty-integration command-center; do
+for ext in ask-question announce auto-title bash-timeout custom-agents custom-footer explain mini-task command-run otty-integration command-center longrun; do
   ln -sfn "$PWD/$ext" "$HOME/.pi/agent/extensions/$ext"
 done
 ```

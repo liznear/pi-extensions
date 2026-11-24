@@ -25,7 +25,8 @@
 			"command-center/index.ts",
 			"command-center/extensions/cc-highlight.ts",
 			"context-lens/index.ts",
-			"annotate/index.ts"
+			"annotate/index.ts",
+			"longrun/index.ts"
 		]
 	},
 	"scripts": {
