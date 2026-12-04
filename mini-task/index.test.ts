@@ -158,6 +158,20 @@ test("the editor widget keeps distinct task type icons visible beside long CJK t
 	expect(lines.every((line) => visibleWidth(line) <= 26)).toBe(true)
 })
 
+test("restores a legacy task whose parent was removed by replanning", async () => {
+	const { call, emit, sessionManager, status, widget } = harness()
+	sessionManager.appendCustomEntry("mini-task-plan", { tasks: [first] })
+	sessionManager.appendCustomEntry("mini-task-start", {
+		id: first.id,
+		parentId: "old-parent",
+	})
+	emit("session_start")
+
+	expect(widget(60)).toEqual(["Mini tasks  0/1 done", "  ● [<]  First"])
+	await call("handoff", { id: first.id, summary: "Finished" })
+	expect(await status()).toContain("1/1 done")
+})
+
 test("the travel receipt stays on one line and reveals the summary when expanded", async () => {
 	const { call, receipt } = harness()
 	await call("plan", {

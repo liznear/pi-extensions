@@ -87,7 +87,13 @@ export function restoreTasks(ctx: ExtensionContext): Task[] {
 			)
 		}
 	}
-	return tasks
+	// Legacy starts can reference a parent excluded by an old replacement plan.
+	const ids = new Set(tasks.map((task) => task.id))
+	return tasks.map((task) =>
+		task.parent_id && !ids.has(task.parent_id)
+			? { ...task, parent_id: undefined }
+			: task,
+	)
 }
 
 export function validatePlan(
