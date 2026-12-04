@@ -163,6 +163,10 @@ describe("longrunExtension integration", () => {
 			args: { command: "sleep 10" },
 		})
 		expect(h.statuses.get("longrun")).toContain("1 cmd")
+		expect(h.widgets.get("longrun")).toEqual([
+			"Long run  1 running",
+			expect.stringMatching(/^ {2}● \[=\] {2}sleep 10 {2}\S+$/),
+		])
 		await h.emit("tool_execution_end", {
 			toolCallId: "fg-1",
 			toolName: "bash",
@@ -227,6 +231,11 @@ describe("longrunExtension integration", () => {
 		expect(
 			h.notifications.some((n) => n.message.includes("Scheduled check s1")),
 		).toBe(true)
+
+		expect(h.widgets.get("longrun")).toEqual([
+			"Long run  1 scheduled",
+			expect.stringMatching(/^ {2}○ \[@\] {2}watch:b1 {2}/),
+		])
 
 		const comps = schedCmd.getArgumentCompletions?.("run ")
 		expect(comps).not.toBeNull()

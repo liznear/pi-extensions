@@ -65,81 +65,49 @@ export function buildWidgetLines(
 		return []
 	}
 
-	const summaryParts: string[] = [
-		` ${theme.fg("accent", "◆")} ${theme.bold("Longrun")}`,
-	]
+	const summary: string[] = []
 	if (totalCommands > 0) {
-		summaryParts.push(
-			theme.fg(
-				"text",
-				`${totalCommands} running cmd${totalCommands === 1 ? "" : "s"}`,
-			),
-		)
+		summary.push(`${totalCommands} running`)
 	}
 	if (activeSchedules.length > 0) {
-		summaryParts.push(
-			theme.fg(
-				"warning",
-				`${activeSchedules.length} schedule${activeSchedules.length === 1 ? "" : "s"}`,
-			),
-		)
+		summary.push(`${activeSchedules.length} scheduled`)
 	}
-	summaryParts.push(theme.fg("dim", "(/ps · /schedule · ctrl+alt+j)"))
-
-	const lines: string[] = [
-		truncateToWidth(summaryParts.join(theme.fg("dim", " · ")), width),
+	const lines = [
+		`${theme.bold("Long run")}  ${theme.fg("muted", summary.join(" · "))}`,
 	]
+	const items: string[] = []
+	const row = (status: string, kind: string, title: string, detail: string) =>
+		`  ${status} ${theme.fg("muted", kind)}  ${theme.fg("text", title.replace(/\s+/g, " ").trim())}  ${theme.fg("muted", detail)}`
 
-	const itemBodies: string[] = []
+	const running = theme.fg("accent", "●")
 	for (const job of runningJobs) {
-		const elapsed = formatDuration(nowMs - job.startedAt)
-		const wakeTags: string[] = []
-		if (job.wakeOnExit) wakeTags.push("exit")
-		if (job.wakeOnMatch) wakeTags.push(`match:${job.wakeOnMatch.raw}`)
-		const wakeLabel =
-			wakeTags.length > 0
-				? theme.fg("dim", ` [wake:${wakeTags.join(",")}]`)
-				: ""
-		const tail = job.lastOutputLine
-			? theme.fg("dim", ` — ${job.lastOutputLine}`)
-			: ""
-		itemBodies.push(
-			`${theme.fg("accent", "●")} ${theme.bold(job.id)} ${job.name} ${theme.fg("muted", `(${elapsed})`)}${wakeLabel}${tail}`,
+		items.push(
+			row(running, "[>]", job.name, formatDuration(nowMs - job.startedAt)),
 		)
 	}
-
 	for (const fg of fgCommands) {
-		const elapsed = formatDuration(nowMs - fg.startedAt)
-		const compactCmd = fg.command.replace(/\s+/g, " ").trim()
-		itemBodies.push(
-			`${theme.fg("warning", "●")} ${theme.fg("muted", `[fg:${fg.toolName}]`)} ${compactCmd} ${theme.fg("muted", `(${elapsed})`)}`,
+		items.push(
+			row(running, "[=]", fg.command, formatDuration(nowMs - fg.startedAt)),
 		)
 	}
-
 	for (const sched of activeSchedules) {
-		const nextText = formatCountdown(sched.nextRunAt, nowMs)
-		itemBodies.push(
-			`${theme.fg("warning", "◇")} ${theme.bold(sched.id)} ${sched.name} ${theme.fg("muted", `(${describeTiming(sched.timing)}, ${nextText}, runs:${sched.runCount})`)}`,
-		)
-	}
-
-	const visibleItems = itemBodies.slice(0, MAX_WIDGET_ITEM_ROWS)
-	const hasOverflow = itemBodies.length > MAX_WIDGET_ITEM_ROWS
-	for (let i = 0; i < visibleItems.length; i++) {
-		const isLast = !hasOverflow && i === visibleItems.length - 1
-		const branch = theme.fg("dim", isLast ? "┗━" : "┣━")
-		lines.push(truncateToWidth(`  ${branch} ${visibleItems[i] ?? ""}`, width))
-	}
-	if (hasOverflow) {
-		lines.push(
-			truncateToWidth(
-				`  ${theme.fg("dim", `┗━ … +${itemBodies.length - MAX_WIDGET_ITEM_ROWS} more (/ps to inspect)`)}`,
-				width,
+		items.push(
+			row(
+				theme.fg("dim", "○"),
+				"[@]",
+				sched.name,
+				formatCountdown(sched.nextRunAt, nowMs),
 			),
 		)
 	}
 
-	return lines
+	lines.push(...items.slice(0, MAX_WIDGET_ITEM_ROWS))
+	if (items.length > MAX_WIDGET_ITEM_ROWS) {
+		lines.push(
+			`  ${theme.fg("dim", `… +${items.length - MAX_WIDGET_ITEM_ROWS} more (/ps)`)}`,
+		)
+	}
+	return lines.map((line) => truncateToWidth(line, width))
 }
 
 /** Sync both the above-editor widget and footer status for the active session. */
