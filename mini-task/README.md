@@ -1,97 +1,25 @@
-# Mini-Task Extension
+# Mini Task
 
-Context management via structured mini-tasks for the [Pi](https://github.com/earendil-works/pi) coding agent.
+Mini Task tracks an ordered plan in Pi. The editor widget shows progress, and `/mini-task` opens the full plan with task IDs. Use `/mini-task off` or `/mini-task on` to toggle tracking.
 
-## Overview
+| Kind | Execution | Completion |
+| --- | --- | --- |
+| `todo` (default) | The current agent works in the current conversation. | Call `mini_task_done` with the task ID. |
+| `travel` | The current agent works in the current conversation. | Call `mini_task_handoff` with a summary. Pi rewinds to the start and injects the summary. Omit `next_step` to leave Pi idle. |
+| `subagent` | `mini_task_start` launches a `pi-subagents` profile in a fresh context. Supply `agent` and a self-contained `description`. | Mini Task records the outcome automatically. Synchronous output is returned from the tool. Set `async: true` for native background completion and result delivery. |
 
-Mini-task lets the LLM explicitly break work into focused tasks. When a task completes, the entire conversation range is compressed into a summary via tree branching, freeing context window space.
+Plan with `mini_task_plan`, start the next task with `mini_task_start`, and inspect the current plan with `mini_task_tree`. Start siblings in listed order. Use `parent_id` for a nested task and list its group directly after the parent. `depends_on` requires the named tasks to finish first. A launched background subagent allows independent work to continue. Replanning preserves active tasks and the status of retained tasks with the same ID and title.
 
-### Key Features
-
-- **Explicit task boundaries** — The LLM consciously starts and ends tasks via tools
-- **Context compression** — Handoff replaces task conversation with a concise summary
-- **Nested tasks** — Sub-tasks compress independently; parent tasks resume automatically
-- **Experiment tracking** — Research and exploration are first-class tasks with findings
-- **Visual dashboard** — `/mini-task` command shows task tree with status and nesting
-
-## Installation
-
-### As a local extension
-
-Copy or symlink the `mini-task/` directory to your extensions folder:
-
-```bash
-# Global (all projects)
-cp -r mini-task/ ~/.pi/agent/extensions/mini-task
-
-# Or project-local
-cp -r mini-task/ .pi/extensions/mini-task
+```ts
+mini_task_plan({ tasks: [
+  { id: "inspect", title: "Inspect the implementation", kind: "travel" },
+  { id: "fix", title: "Apply the fix", depends_on: ["inspect"] },
+  {
+    id: "check", title: "Verify the fix", kind: "subagent", agent: "worker",
+    description: "Run the focused tests and report the results.",
+    depends_on: ["fix"], async: true,
+  },
+] })
 ```
 
-### As a pi package
-
-```bash
-pi install /path/to/mini-task
-```
-
-## Usage
-
-### 1. Enable (once per session)
-
-In the Pi TUI, run:
-
-```
-/mini-task
-```
-
-This enables tree navigation and shows the dashboard.
-
-### 2. LLM-driven task management
-
-The LLM uses three tools:
-
-| Tool | Purpose |
-|------|---------|
-| `mini_task_start` | Start a tracked task with a save point |
-| `mini_task_handoff` | Complete task, compress context into summary |
-| `mini_task_dashboard` | Show task tree and active stack |
-
-### Example Flow
-
-```
-LLM: mini_task_start({ title: "Implement user auth" })
-LLM: ... implements auth ...
-LLM: mini_task_handoff({
-  summary: "JWT auth with login/logout endpoints, 8 tests passing",
-  files_changed: ["src/auth.ts", "src/routes.ts"],
-  next_step: "Add role-based middleware"
-})
-→ Context compressed, LLM continues with next_step
-```
-
-## Architecture
-
-### State Persistence
-
-- **In-memory**: Task stack (active tasks on current branch)
-- **Session**: Custom entries (`mini-task-start`, `mini-task-complete`)
-- **Labels**: Tags mark task start points in the conversation tree
-
-### Context Compression Flow
-
-1. `mini_task_handoff` generates enriched summary
-2. `SessionManager.branchWithSummary()` creates a branch from the task start
-3. After the agent turn ends, `navigateTree()` switches to the compressed branch
-4. A continuation message is injected for the LLM to resume
-
-### Nesting
-
-Child tasks compress independently. When a child hands off:
-
-- The child's conversation is replaced by its summary
-- The parent task resumes with the child's summary in context
-- The parent's start point remains untouched
-
-## License
-
-MIT
+Load this repository with `pi -ne -e <repo-path>`. Delegation also requires loading the `pi-subagents` extension. Travel command dispatch and the final-turn reminder use Pi 1.8 APIs.
