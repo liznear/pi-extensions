@@ -279,6 +279,15 @@ export default function miniTask(pi: ExtensionAPI) {
 			if (!rewind) return
 			await ctx.waitForIdle()
 			if (pendingRewind !== rewind) return
+			const blocker = rewindBlocker(ctx, rewind.anchor)
+			if (blocker) {
+				pendingRewind = undefined
+				ctx.ui.notify(
+					`${blocker} ${rewind.id} is still marked done.`,
+					"warning",
+				)
+				return
+			}
 			let failure: string | undefined
 			try {
 				if (
@@ -501,7 +510,7 @@ export default function miniTask(pi: ExtensionAPI) {
 		name: "mini_task_handoff",
 		label: "Mini tasks · Handoff",
 		description:
-			"Complete the current travel task, return to its start, and inject a summary. An empty next_step leaves Pi idle after the rewind. For ordinary todos, use mini_task_done.",
+			"Complete the current travel task and inject a summary. Rewind to its start only when no later user message would be removed. An empty next_step leaves Pi idle after a rewind. For ordinary todos, use mini_task_done.",
 		promptSnippet:
 			"Complete a travel task and replace its working history with a summary",
 		parameters: Type.Object({
@@ -529,29 +538,23 @@ export default function miniTask(pi: ExtensionAPI) {
 					`✓ ${task.title}`,
 					`${task.id} complete. ${params.summary}`,
 				)
-			if (!anchor)
-				return result(
-					`✓ ${task.title} · no rewind`,
-					`${task.id} complete. No saved start point was found. ${params.summary}`,
-				)
-			pendingRewind = {
-				id: task.id,
-				anchor,
-				next,
-				summary: [
-					`Mini task ${task.id} (${task.title}) completed.`,
-					params.summary,
-					params.files_changed?.length
-						? `Files: ${params.files_changed.join(", ")}`
-						: "",
-					params.decisions?.length
-						? `Decisions: ${params.decisions.join("\n")}`
-						: "",
-					params.findings ? `Findings: ${params.findings}` : "",
-				]
-					.filter(Boolean)
-					.join("\n"),
-			}
+			const summary = [
+				`Mini task ${task.id} (${task.title}) completed.`,
+				params.summary,
+				params.files_changed?.length
+					? `Files: ${params.files_changed.join(", ")}`
+					: "",
+				params.decisions?.length
+					? `Decisions: ${params.decisions.join("\n")}`
+					: "",
+				params.findings ? `Findings: ${params.findings}` : "",
+			]
+				.filter(Boolean)
+				.join("\n")
+			const blocker = rewindBlocker(ctx, anchor)
+			if (!anchor || blocker)
+				return result(`✓ ${task.title} · no rewind`, `${summary}\n${blocker}`)
+			pendingRewind = { id: task.id, anchor, next, summary }
 			const dispatch = {
 				deliverAs: "followUp" as const,
 				expandPromptTemplates: true,
@@ -575,6 +578,25 @@ export default function miniTask(pi: ExtensionAPI) {
 			return result(lines[0], lines.join("\n"))
 		},
 	})
+}
+
+function rewindBlocker(
+	ctx: ExtensionContext,
+	anchor: string | undefined,
+): string | undefined {
+	const branch = ctx.sessionManager.getBranch()
+	const index = branch.findIndex((entry) => entry.id === anchor)
+	if (index < 0)
+		return "The saved start point is missing from the current branch."
+	if (
+		branch
+			.slice(index + 1)
+			.some(
+				(entry) => entry.type === "message" && entry.message.role === "user",
+			)
+	) {
+		return "Context rewind skipped to preserve newer user messages."
+	}
 }
 
 function rewindAnchor(ctx: ExtensionContext, task: Task): string | undefined {

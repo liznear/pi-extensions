@@ -247,11 +247,10 @@ test("rewind retains the plan and completed nested tasks, and injects the summar
 	)
 	await call("start", { id: "b" })
 	await call("done", { id: "b" })
-	const workEntry = sessionManager.appendMessage({
-		role: "user",
-		content: "Detailed working history",
-		timestamp: 0,
-	})
+	const workEntry = sessionManager.appendCustomEntry(
+		"test-work",
+		"Detailed working history",
+	)
 	const handoff = await call("handoff", { id: "a", summary: "Kept result" })
 	expect(handoff.terminate).toBe(true)
 	expect(dispatches).toEqual([
@@ -276,6 +275,46 @@ test("rewind retains the plan and completed nested tasks, and injects the summar
 	expect(await status()).toContain("2/2 done")
 	expect(messages).toEqual([])
 })
+
+test.each(["before handoff", "while waiting for idle"])(
+	"travel preserves user input received %s",
+	async (when) => {
+		const { call, emit, sessionManager, status, rewind, dispatches } = harness()
+		sessionManager.appendCustomEntry("mini-task-plan", { tasks: [first] })
+		sessionManager.appendCustomEntry("mini-task-start", { id: first.id })
+		sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: "start",
+			toolName: "codemode",
+			content: [],
+			isError: false,
+			timestamp: 0,
+		})
+		emit("session_start")
+		const appendUser = () =>
+			sessionManager.appendMessage({
+				role: "user",
+				content: "Continue with implementation",
+				timestamp: 0,
+			})
+		let userEntry = when === "before handoff" ? appendUser() : undefined
+		const handoff = await call("handoff", {
+			id: first.id,
+			summary: "Inspection complete",
+		})
+		if (userEntry) {
+			expect(dispatches).toEqual([])
+			expect(handoff.content[0].text).toContain("Inspection complete")
+		} else {
+			userEntry = appendUser()
+		}
+		await rewind()
+		const branch = sessionManager.getBranch()
+		expect(branch.some((entry) => entry.id === userEntry)).toBe(true)
+		expect(branch.some((entry) => entry.type === "branch_summary")).toBe(false)
+		expect(await status()).toContain("1/1 done")
+	},
+)
 
 test("a cancelled rewind leaves the task completed on the original branch", async () => {
 	const { call, emit, status, rewind, cancelRewind } = harness()
