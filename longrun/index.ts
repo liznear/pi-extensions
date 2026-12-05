@@ -34,6 +34,7 @@ import {
 import { TaskScheduler } from "./scheduler"
 import type { BackgroundJob, WakeEvent } from "./types"
 import {
+	LONGRUN_STATUS_KEY,
 	LONGRUN_WAKE_MESSAGE_TYPE,
 	longrunWakeRenderer,
 	openLongrunDashboard,
@@ -128,20 +129,56 @@ export default function longrunExtension(
 	let pm: ProcessManager | undefined
 	let scheduler: TaskScheduler | undefined
 
-	const deliverWake = (event: WakeEvent): void => {
+	const pendingMatches = new Map<string, WakeEvent>()
+
+	const sendWake = (
+		events: WakeEvent[],
+		deliverAs: WakeEvent["deliverAs"],
+	): void => {
 		pi.sendMessage<WakeEvent>(
 			{
 				customType: LONGRUN_WAKE_MESSAGE_TYPE,
-				content: `[longrun:${event.reason}] ${event.title}\n\n${event.body}`,
-				display: true,
-				details: event,
+				content: events
+					.map(
+						(event) =>
+							`[longrun:${event.reason}] ${event.title}\n\n${event.body}`,
+					)
+					.join("\n\n"),
+				display: events.some((event) => event.reason !== "output_match"),
+				details: events.length === 1 ? events[0] : undefined,
 			},
-			{
-				triggerTurn: true,
-				deliverAs: event.deliverAs,
-			},
+			{ triggerTurn: true, deliverAs },
 		)
 	}
+
+	const deliverWake = (event: WakeEvent): void => {
+		if (event.jobId) {
+			if (event.reason === "job_exit" || event.reason === "job_timeout") {
+				pendingMatches.delete(event.jobId)
+			} else if (event.reason === "output_match") {
+				// Hold default follow-ups outside Pi so a later exit can supersede them.
+				if (
+					event.deliverAs === "followUp" &&
+					activeCtx &&
+					!activeCtx.isIdle()
+				) {
+					pendingMatches.set(event.jobId, event)
+					return
+				}
+				pendingMatches.delete(event.jobId)
+			}
+		}
+		sendWake([event], event.deliverAs)
+	}
+
+	pi.on("agent_settled", () => {
+		const matches = [...pendingMatches.entries()].flatMap(([id, event]) => {
+			const job = pm?.get(id)
+			return job && (job.state === "running" || !job.wakeOnExit) ? [event] : []
+		})
+		pendingMatches.clear()
+		if (matches.length) sendWake(matches, "followUp")
+	})
 
 	const ensureRuntime = (ctx?: ExtensionContext) => {
 		if (ctx) activeCtx = ctx
@@ -194,9 +231,9 @@ export default function longrunExtension(
 
 	pi.on("session_shutdown", () => {
 		if (activeCtx?.hasUI) {
-			activeCtx.ui.setStatus("longrun", undefined)
-			activeCtx.ui.setWidget("longrun", undefined)
+			activeCtx.ui.setStatus(LONGRUN_STATUS_KEY, undefined)
 		}
+		pendingMatches.clear()
 		scheduler?.dispose()
 		pm?.dispose()
 		scheduler = undefined
@@ -248,7 +285,8 @@ export default function longrunExtension(
 			"Run and monitor long-running background commands with automatic exit/output/pi_wake agent wake-ups",
 		promptGuidelines: [
 			"Use bg_cmd (action='start') for long-running servers, watchers, builds, or slow suites instead of blocking bash or manual `nohup ... &` + `sleep` polling.",
-			'bg_cmd wakes you automatically on exit (`wakeOnExit: true` by default), when output matches `wakeOnMatch`, or when a script calls the injected `pi_wake "reason"` helper — return control instead of sleeping to poll.',
+			"Keep the default `wakeOnExit: true` when you need to act on the result. For unattended jobs, set `wakeOnExit: false`, omit `wakeOnMatch`, and avoid `pi_wake`.",
+			'Use `wakeOnMatch` or `pi_wake "reason"` only for actionable signals such as server readiness. Leave routine progress in the logs. Return control instead of sleeping to poll.',
 		],
 		parameters: Type.Object({
 			action: StringEnum([
@@ -360,7 +398,7 @@ export default function longrunExtension(
 									`Started background job \`${job.id}\` (${job.name}), pid=${job.pid ?? "unknown"}.`,
 									`Log file: ${job.logPath}`,
 									`Wake triggers: exit=${job.wakeOnExit}${job.wakeOnMatch ? `, match=${job.wakeOnMatch.raw}` : ""}, command helper=\`pi_wake "msg"\` ($PI_LONGRUN_WAKE_FILE).`,
-									"Do not sleep-poll; you will be woken automatically when a wake condition fires.",
+									"Use `bg_cmd` logs to inspect progress on demand. Return control instead of sleep-polling.",
 								].join("\n"),
 							},
 						],

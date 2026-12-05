@@ -10,6 +10,7 @@ import type {
 	RegisteredCommand,
 } from "@earendil-works/pi-coding-agent"
 import longrunExtension from "../index"
+import type { BackgroundJob } from "../types"
 
 interface SentMessageRecord {
 	message: {
@@ -55,6 +56,7 @@ function createStubHarness(cwd: string) {
 	const notifications: Array<{ message: string; type?: string }> = []
 	const statuses = new Map<string, string | undefined>()
 	const widgets = new Map<string, unknown>()
+	let idle = true
 
 	const pi = {
 		on(event: string, handler: EventHandlerFn) {
@@ -90,7 +92,7 @@ function createStubHarness(cwd: string) {
 		cwd,
 		mode: "rpc",
 		hasUI: true,
-		isIdle: () => true,
+		isIdle: () => idle,
 		ui: {
 			notify(message: string, type?: string) {
 				notifications.push({ message, type })
@@ -124,6 +126,9 @@ function createStubHarness(cwd: string) {
 		notifications,
 		statuses,
 		widgets,
+		setIdle(value: boolean) {
+			idle = value
+		},
 		emit,
 	}
 }
@@ -163,10 +168,7 @@ describe("longrunExtension integration", () => {
 			args: { command: "sleep 10" },
 		})
 		expect(h.statuses.get("longrun")).toContain("1 cmd")
-		expect(h.widgets.get("longrun")).toEqual([
-			"Long run  1 running",
-			expect.stringMatching(/^ {2}● \[=\] {2}sleep 10 {2}\S+$/),
-		])
+		expect(h.widgets.size).toBe(0)
 		await h.emit("tool_execution_end", {
 			toolCallId: "fg-1",
 			toolName: "bash",
@@ -232,10 +234,8 @@ describe("longrunExtension integration", () => {
 			h.notifications.some((n) => n.message.includes("Scheduled check s1")),
 		).toBe(true)
 
-		expect(h.widgets.get("longrun")).toEqual([
-			"Long run  1 scheduled",
-			expect.stringMatching(/^ {2}○ \[@\] {2}watch:b1 {2}/),
-		])
+		expect(h.statuses.get("longrun")).toBe("◇ 1 sched")
+		expect(h.widgets.size).toBe(0)
 
 		const comps = schedCmd.getArgumentCompletions?.("run ")
 		expect(comps).not.toBeNull()
@@ -251,4 +251,68 @@ describe("longrunExtension integration", () => {
 		await h.emit("session_shutdown", { reason: "quit" })
 		expect(h.statuses.get("longrun")).toBeUndefined()
 	})
+
+	for (const exitBeforeSettle of [false, true]) {
+		test(
+			exitBeforeSettle
+				? "exit supersedes queued matches"
+				: "only the latest match wakes after settling",
+			async () => {
+				const h = createStubHarness(testDir)
+				longrunExtension(h.pi, { baseDir: testDir, matchDebounceMs: 10 })
+				await h.emit("session_start")
+				h.setIdle(false)
+				const bg = (params: Record<string, unknown>) =>
+					h.tools
+						.get("bg_cmd")!
+						.execute("call", params, undefined, undefined, h.ctx)
+
+				async function waitForJob(predicate: (job: BackgroundJob) => boolean) {
+					const deadline = Date.now() + 2_000
+					while (Date.now() < deadline) {
+						const result = await bg({ action: "list" })
+						const job = (result.details as { jobs: BackgroundJob[] }).jobs[0]
+						if (job && predicate(job)) return
+						await Bun.sleep(10)
+					}
+					throw new Error("Timed out waiting for background job state")
+				}
+
+				try {
+					await bg({
+						action: "start",
+						command:
+							"echo READY-first; while [ ! -f next ]; do sleep 0.02; done; echo READY-latest; while [ ! -f finish ]; do sleep 0.02; done",
+						wakeOnMatch: "READY",
+					})
+					await waitForJob((job) => job.wakeCount === 1)
+					expect(h.statuses.get("longrun")).toBe("● 1 cmd (b1)")
+					fs.writeFileSync(join(testDir, "next"), "")
+					await waitForJob((job) => job.wakeCount === 2)
+					expect(h.sentMessages).toHaveLength(0)
+
+					if (exitBeforeSettle) {
+						fs.writeFileSync(join(testDir, "finish"), "")
+						await waitForJob((job) => job.state === "exited")
+					}
+					h.setIdle(true)
+					await h.emit("agent_settled")
+					await h.emit("agent_settled")
+					expect(h.sentMessages).toHaveLength(1)
+					const { message, options } = h.sentMessages[0]!
+					expect(options).toEqual({ triggerTurn: true, deliverAs: "followUp" })
+					if (exitBeforeSettle) {
+						expect(message.content).toStartWith("[longrun:job_exit]")
+					} else {
+						expect(message.display).toBe(false)
+						expect(message.content).toContain(
+							"Matched output:\n  > READY-latest\n",
+						)
+					}
+				} finally {
+					await h.emit("session_shutdown")
+				}
+			},
+		)
+	}
 })

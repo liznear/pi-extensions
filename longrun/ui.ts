@@ -22,11 +22,8 @@ import type {
 	WakeEvent,
 } from "./types"
 
-export const LONGRUN_WIDGET_KEY = "longrun"
 export const LONGRUN_STATUS_KEY = "longrun"
 export const LONGRUN_WAKE_MESSAGE_TYPE = "longrun-wake"
-
-const MAX_WIDGET_ITEM_ROWS = 4
 
 function padRight(text: string, targetWidth: number): string {
 	const w = visibleWidth(text)
@@ -48,69 +45,7 @@ function formatCountdown(targetMs: number | undefined, nowMs: number): string {
 	return `in ${formatDuration(diff)}`
 }
 
-/** Build the lines shown in the pinned widget above the editor when work is active. */
-export function buildWidgetLines(
-	pm: ProcessManager,
-	scheduler: TaskScheduler,
-	theme: Theme,
-	width: number,
-	nowMs = Date.now(),
-): string[] {
-	const runningJobs = pm.listRunning()
-	const fgCommands = pm.listForeground()
-	const activeSchedules = scheduler.listActive()
-
-	const totalCommands = runningJobs.length + fgCommands.length
-	if (totalCommands === 0 && activeSchedules.length === 0) {
-		return []
-	}
-
-	const summary: string[] = []
-	if (totalCommands > 0) {
-		summary.push(`${totalCommands} running`)
-	}
-	if (activeSchedules.length > 0) {
-		summary.push(`${activeSchedules.length} scheduled`)
-	}
-	const lines = [
-		`${theme.bold("Long run")}  ${theme.fg("muted", summary.join(" · "))}`,
-	]
-	const items: string[] = []
-	const row = (status: string, kind: string, title: string, detail: string) =>
-		`  ${status} ${theme.fg("muted", kind)}  ${theme.fg("text", title.replace(/\s+/g, " ").trim())}  ${theme.fg("muted", detail)}`
-
-	const running = theme.fg("accent", "●")
-	for (const job of runningJobs) {
-		items.push(
-			row(running, "[>]", job.name, formatDuration(nowMs - job.startedAt)),
-		)
-	}
-	for (const fg of fgCommands) {
-		items.push(
-			row(running, "[=]", fg.command, formatDuration(nowMs - fg.startedAt)),
-		)
-	}
-	for (const sched of activeSchedules) {
-		items.push(
-			row(
-				theme.fg("dim", "○"),
-				"[@]",
-				sched.name,
-				formatCountdown(sched.nextRunAt, nowMs),
-			),
-		)
-	}
-
-	lines.push(...items.slice(0, MAX_WIDGET_ITEM_ROWS))
-	if (items.length > MAX_WIDGET_ITEM_ROWS) {
-		lines.push(
-			`  ${theme.fg("dim", `… +${items.length - MAX_WIDGET_ITEM_ROWS} more (/ps)`)}`,
-		)
-	}
-	return lines.map((line) => truncateToWidth(line, width))
-}
-
-/** Sync both the above-editor widget and footer status for the active session. */
+/** Keep live work in the footer, with details available in /ps. */
 export function syncStatusSurface(
 	ctx: ExtensionContext | undefined,
 	pm: ProcessManager,
@@ -118,48 +53,19 @@ export function syncStatusSurface(
 ): void {
 	if (!ctx?.hasUI) return
 
-	const runningJobs = pm.listRunning().length
-	const fgCount = pm.listForeground().length
-	const activeScheds = scheduler.listActive().length
-	const hasActive = runningJobs + fgCount + activeScheds > 0
-
-	if (!hasActive) {
-		ctx.ui.setStatus(LONGRUN_STATUS_KEY, undefined)
-		ctx.ui.setWidget(LONGRUN_WIDGET_KEY, undefined)
-		return
+	const runningJobs = pm.listRunning()
+	const commandCount = runningJobs.length + pm.listForeground().length
+	const scheduleCount = scheduler.listActive().length
+	const status: string[] = []
+	if (commandCount > 0) {
+		const jobId = commandCount === 1 && runningJobs[0]?.id
+		status.push(`● ${commandCount} cmd${jobId ? ` (${jobId})` : ""}`)
 	}
-
-	const statusBits: string[] = []
-	if (runningJobs + fgCount > 0)
-		statusBits.push(`● ${runningJobs + fgCount} cmd`)
-	if (activeScheds > 0) statusBits.push(`◇ ${activeScheds} sched`)
+	if (scheduleCount > 0) status.push(`◇ ${scheduleCount} sched`)
 	ctx.ui.setStatus(
 		LONGRUN_STATUS_KEY,
-		ctx.ui.theme.fg("accent", statusBits.join(" · ")),
+		status.length ? ctx.ui.theme.fg("accent", status.join(" · ")) : undefined,
 	)
-
-	if (ctx.mode !== "tui") {
-		const plainLines = buildWidgetLines(pm, scheduler, ctx.ui.theme, 100)
-		ctx.ui.setWidget(
-			LONGRUN_WIDGET_KEY,
-			plainLines.length > 0 ? plainLines : undefined,
-		)
-		return
-	}
-
-	ctx.ui.setWidget(LONGRUN_WIDGET_KEY, (tui: TUI, theme: Theme) => {
-		const timer = setInterval(() => tui.requestRender(), 1_000)
-		timer.unref?.()
-		return {
-			dispose() {
-				clearInterval(timer)
-			},
-			invalidate() {},
-			render(width: number): string[] {
-				return buildWidgetLines(pm, scheduler, theme, width)
-			},
-		}
-	})
 }
 
 export type DashboardTab = "commands" | "schedules"
@@ -683,18 +589,7 @@ export const longrunWakeRenderer: MessageRenderer<WakeEvent> = (
 					.map((c) => c.text)
 					.join("\n")
 
-	if (options.expanded) {
-		text += `\n${theme.fg("muted", contentStr)}`
-	} else {
-		const firstLine =
-			contentStr
-				.split("\n")
-				.find((l) => l.trim().length > 0)
-				?.trim() ?? ""
-		if (firstLine) {
-			text += `\n${theme.fg("dim", truncateToWidth(firstLine, 110))}`
-		}
-	}
+	if (options.expanded) text += `\n${theme.fg("muted", contentStr)}`
 
 	return new Text(text, options.outputPad, 0)
 }

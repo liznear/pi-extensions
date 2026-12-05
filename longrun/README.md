@@ -6,7 +6,7 @@ Antigravity-style background command visibility, `/schedule` checks, and proacti
 
 1. **See all agent-started long-running commands**
    - Tracks detached background commands (`bg_cmd` / `/ps run`) **and** in-flight foreground `bash` / `command_run` executions.
-   - Live pinned widget above the editor while work or schedules are active (auto-hidden when idle).
+   - Single-line footer status while work or schedules are active (auto-hidden when idle).
    - Interactive overlay dashboard via `/ps`, `/schedule`, or `ctrl+alt+j` with live log streaming, scrollback, stop, and manual wake.
 
 2. **`/schedule` checks for long-running commands**
@@ -17,8 +17,10 @@ Antigravity-style background command visibility, `/schedule` checks, and proacti
 
 3. **Proactive command-to-agent wake-ups**
    - **On exit / timeout (`wakeOnExit: true` by default)**: delivers exit code, duration, `wakeNote`, and log tail via `pi.sendMessage(..., { triggerTurn: true })`.
-   - **On output pattern (`wakeOnMatch`)**: substring or `/regex/flags` match on stdout/stderr lines (coalesced so bursts trigger a single turn).
+   - **On output pattern (`wakeOnMatch`)**: opt in for actionable signals such as server readiness. While the agent is busy, default `followUp` delivery keeps only the latest match per job and drops it if an exit wake supersedes it. Matches are sent to the model without adding a visible wake card. `steer` can still deliver matches mid-turn.
    - **Explicit command self-wake (`pi_wake`)**: every background command receives a `pi_wake` shell helper and `$PI_LONGRUN_WAKE_FILE`, so any long-running script can run `pi_wake "Server ready on :3000"` to wake the agent immediately without exiting.
+
+For routine progress, check `/ps logs <id>`. Keep the default `wakeOnExit: true` if the agent needs to act on completion. For unattended work, use `wakeOnExit: false`, omit `wakeOnMatch`, and avoid calling `pi_wake`.
 
 ## Commands & Shortcuts
 
