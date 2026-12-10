@@ -23,5 +23,11 @@
 		"noUnusedParameters": false,
 		"noPropertyAccessFromIndexSignature": false
 	},
-	"include": ["command-center", "actor-graph", "longrun", "scripts"]
+	"include": [
+		"command-center",
+		"actor-graph",
+		"longrun",
+		"resume-agents",
+		"scripts"
+	]
 }
