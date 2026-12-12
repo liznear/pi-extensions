@@ -130,12 +130,14 @@ export default function longrunExtension(
 	let scheduler: TaskScheduler | undefined
 
 	const pendingMatches = new Map<string, WakeEvent>()
+	const pendingExits: WakeEvent[] = []
 
 	const sendWake = (
 		events: WakeEvent[],
 		deliverAs: WakeEvent["deliverAs"],
+		triggerTurn = true,
 	): void => {
-		pi.sendMessage<WakeEvent>(
+		pi.sendMessage<Pick<WakeEvent, "title">>(
 			{
 				customType: LONGRUN_WAKE_MESSAGE_TYPE,
 				content: events
@@ -145,23 +147,28 @@ export default function longrunExtension(
 					)
 					.join("\n\n"),
 				display: events.some((event) => event.reason !== "output_match"),
-				details: events.length === 1 ? events[0] : undefined,
+				details:
+					events.length === 1
+						? events[0]
+						: { title: events.map((event) => event.title).join(", ") },
 			},
-			{ triggerTurn: true, deliverAs },
+			{ triggerTurn, deliverAs },
 		)
 	}
 
 	const deliverWake = (event: WakeEvent): void => {
 		if (event.jobId) {
+			const defer =
+				event.deliverAs === "followUp" && activeCtx && !activeCtx.isIdle()
 			if (event.reason === "job_exit" || event.reason === "job_timeout") {
 				pendingMatches.delete(event.jobId)
+				if (defer) {
+					pendingExits.push(event)
+					return
+				}
 			} else if (event.reason === "output_match") {
 				// Hold default follow-ups outside Pi so a later exit can supersede them.
-				if (
-					event.deliverAs === "followUp" &&
-					activeCtx &&
-					!activeCtx.isIdle()
-				) {
+				if (defer) {
 					pendingMatches.set(event.jobId, event)
 					return
 				}
@@ -171,13 +178,24 @@ export default function longrunExtension(
 		sendWake([event], event.deliverAs)
 	}
 
-	pi.on("agent_settled", () => {
+	// A tool turn already has a next model call. Follow-ups would wait until after the answer.
+	pi.on("turn_end", ({ toolResults }, ctx) => {
+		if (toolResults.length && pendingExits.length && !ctx.signal?.aborted) {
+			sendWake(pendingExits.splice(0), "steer")
+		}
+	})
+
+	pi.on("agent_settled", (event) => {
 		const matches = [...pendingMatches.entries()].flatMap(([id, event]) => {
 			const job = pm?.get(id)
 			return job && (job.state === "running" || !job.wakeOnExit) ? [event] : []
 		})
 		pendingMatches.clear()
-		if (matches.length) sendWake(matches, "followUp")
+		const remaining = pendingExits.splice(0).concat(matches)
+		if (!remaining.length) return
+		// Pi 1.x reports Escape here. Record the results without restarting the agent.
+		const aborted = "aborted" in event && event.aborted === true
+		sendWake(remaining, "followUp", !aborted)
 	})
 
 	const ensureRuntime = (ctx?: ExtensionContext) => {
@@ -234,6 +252,7 @@ export default function longrunExtension(
 			activeCtx.ui.setStatus(LONGRUN_STATUS_KEY, undefined)
 		}
 		pendingMatches.clear()
+		pendingExits.length = 0
 		scheduler?.dispose()
 		pm?.dispose()
 		scheduler = undefined
@@ -345,7 +364,7 @@ export default function longrunExtension(
 			deliverAs: Type.Optional(
 				StringEnum(["followUp", "steer"] as const, {
 					description:
-						"How mid-turn wake notifications are queued: 'followUp' (default) or 'steer'",
+						"Busy delivery: 'followUp' (default) batches exits for the next tool turn boundary or a single follow-up. 'steer' queues each wake immediately.",
 				}),
 			),
 			lines: Type.Optional(

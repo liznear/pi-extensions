@@ -252,6 +252,56 @@ describe("longrunExtension integration", () => {
 		expect(h.statuses.get("longrun")).toBeUndefined()
 	})
 
+	for (const phase of ["tools", "final answer", "abort"]) {
+		test(`batch busy exits once during ${phase}`, async () => {
+			const withTools = phase === "tools"
+			const aborted = phase === "abort"
+			const h = createStubHarness(testDir)
+			longrunExtension(h.pi, { baseDir: testDir })
+			await h.emit("session_start")
+			h.setIdle(false)
+			const bg = h.tools.get("bg_cmd")!
+			try {
+				for (const job of [
+					{ command: "echo done" },
+					{ command: "exit 7" },
+					{ command: "sleep 10", timeoutSeconds: 0.1 },
+				]) {
+					await bg.execute(
+						job.command,
+						{ action: "start", ...job },
+						undefined,
+						undefined,
+						h.ctx,
+					)
+				}
+				const deadline = Date.now() + 2_000
+				while (h.statuses.get("longrun") && Date.now() < deadline) {
+					await Bun.sleep(10)
+				}
+				expect(h.statuses.get("longrun")).toBeUndefined()
+				expect(h.sentMessages).toHaveLength(0)
+				if (withTools) {
+					await h.emit("turn_end", { toolResults: [{}] })
+					expect(h.sentMessages).toHaveLength(1)
+				}
+				await h.emit("turn_end", { toolResults: [] })
+				h.setIdle(true)
+				await h.emit("agent_settled", { aborted })
+				await h.emit("agent_settled")
+				expect(h.sentMessages).toHaveLength(1)
+				const { message, options } = h.sentMessages[0]!
+				expect(options?.deliverAs).toBe(withTools ? "steer" : "followUp")
+				expect(options?.triggerTurn).toBe(!aborted)
+				expect(message.content).toContain("[longrun:job_timeout] b3 timed out")
+				expect(message.content).toContain("b1 exited with code 0")
+				expect(message.content).toContain("b2 exited with code 7")
+			} finally {
+				await h.emit("session_shutdown")
+			}
+		})
+	}
+
 	for (const exitBeforeSettle of [false, true]) {
 		test(
 			exitBeforeSettle

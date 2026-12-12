@@ -16,7 +16,7 @@ Antigravity-style background command visibility, `/schedule` checks, and proacti
    - Agent-callable `schedule_task` tool (`create`, `list`, `pause`, `resume`, `run_now`, `cancel`).
 
 3. **Proactive command-to-agent wake-ups**
-   - **On exit / timeout (`wakeOnExit: true` by default)**: delivers exit code, duration, `wakeNote`, and log tail via `pi.sendMessage(..., { triggerTurn: true })`.
+   - **On exit / timeout (`wakeOnExit: true` by default)**: delivers exit code, duration, `wakeNote`, and log tail. With the default `followUp` setting, exits while busy are batched at the end of the next tool turn so the agent can use them before answering. Any remaining exits when the agent settles trigger one combined follow-up. Idle agents wake immediately. Explicit `steer` queues each event as it arrives.
    - **On output pattern (`wakeOnMatch`)**: opt in for actionable signals such as server readiness. While the agent is busy, default `followUp` delivery keeps only the latest match per job and drops it if an exit wake supersedes it. Matches are sent to the model without adding a visible wake card. `steer` can still deliver matches mid-turn.
    - **Explicit command self-wake (`pi_wake`)**: every background command receives a `pi_wake` shell helper and `$PI_LONGRUN_WAKE_FILE`, so any long-running script can run `pi_wake "Server ready on :3000"` to wake the agent immediately without exiting.
 

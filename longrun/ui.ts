@@ -571,13 +571,12 @@ export async function openLongrunDashboard(
 	)
 }
 
-export const longrunWakeRenderer: MessageRenderer<WakeEvent> = (
+export const longrunWakeRenderer: MessageRenderer<Pick<WakeEvent, "title">> = (
 	message,
 	options,
 	theme,
 ) => {
-	const details = message.details as WakeEvent | undefined
-	const headerLabel = details?.title ?? "background event"
+	const headerLabel = message.details?.title ?? "background event"
 	const badge = `${theme.fg("accent", "◆")} ${theme.fg("accent", theme.bold("longrun"))}`
 	let text = `${badge} ${theme.bold(headerLabel)}`
 
