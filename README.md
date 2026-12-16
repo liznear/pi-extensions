@@ -19,6 +19,7 @@ This repo is also a **Pi package**, so you can install it directly via `pi insta
 - `command-center`
 - `longrun`
 - [`resume-agents`](resume-agents/README.md)
+- `rex-team` (prototype: `/rex-team <goal>` runs a team of agents in Rex floating panes, each in its own git worktree, with a clickable status list above the editor)
 
 ## Install
 

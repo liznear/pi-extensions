@@ -27,7 +27,14 @@
 			"context-lens/index.ts",
 			"annotate/index.ts",
 			"longrun/index.ts",
-			"resume-agents/index.ts"
+			"resume-agents/index.ts",
+			"rex-team/index.ts"
+		],
+		"skills": [
+			"./rex-team/skills"
+		],
+		"prompts": [
+			"./rex-team/prompts/*.md"
 		]
 	},
 	"scripts": {
