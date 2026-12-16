@@ -8,14 +8,16 @@
  * Ghostty, WezTerm, ...; `tmux rename-window` under tmux; `screen -X title`
  * under GNU screen) and restored once the agent settles.
  *
- * Prompt instructions ask the model to announce before each batch of work.
- * Once `nagAfterToolCalls` tool calls have run since the last announce, an
- * ephemeral reminder is appended to the next LLM request.
+ * Prompt instructions ask the model to announce once per task or phase of
+ * work, not per batch of tool calls. As a fallback, once `nagAfterToolCalls`
+ * tool calls have run without an announce, an ephemeral status-check reminder
+ * is appended to the next LLM request; it asks for a new announce only if the
+ * task has changed since the last one.
  *
  * Project-local `<cwd>/.pi/announce.json` overrides global
  * `~/.pi/agent/announce.json`:
  *
- *   { "nagAfterToolCalls": 3, "tabTitle": true }
+ *   { "nagAfterToolCalls": 10, "tabTitle": true }
  */
 
 import { existsSync, readFileSync } from "node:fs"
@@ -35,8 +37,7 @@ const PROJECT_CONFIG_DIR = ".pi"
 const CONFIG_FILE_NAME = "announce.json"
 const GLOBAL_CONFIG_PATH = join(homedir(), ".pi", "agent", "announce.json")
 
-const DEFAULT_NAG_AFTER_TOOL_CALLS = 3
-const MIN_NAG_AFTER_TOOL_CALLS = 1
+const DEFAULT_NAG_AFTER_TOOL_CALLS = 10
 const MAX_NAG_AFTER_TOOL_CALLS = 50
 const MAX_INTENTION_CHARS = 110
 const MAX_TRANSCRIPT_CHARS = 80
@@ -69,15 +70,14 @@ function loadConfig(ctx: ExtensionContext): Config {
 	return { ...globalCfg, ...projectCfg }
 }
 
-function resolveNagAfterToolCalls(config: Config): number {
+/** Tool calls between two status-check reminders; `0` disables them. */
+export function resolveNagAfterToolCalls(config: Config): number {
 	const raw = config.nagAfterToolCalls
 	if (typeof raw !== "number" || !Number.isFinite(raw)) {
 		return DEFAULT_NAG_AFTER_TOOL_CALLS
 	}
-	return Math.min(
-		MAX_NAG_AFTER_TOOL_CALLS,
-		Math.max(MIN_NAG_AFTER_TOOL_CALLS, Math.trunc(raw)),
-	)
+	if (raw <= 0) return 0
+	return Math.min(MAX_NAG_AFTER_TOOL_CALLS, Math.max(1, Math.trunc(raw)))
 }
 
 function resolveTabTitle(config: Config): boolean {
@@ -89,34 +89,73 @@ function resolveTabTitle(config: Config): boolean {
 // ---------------------------------------------------------------------------
 
 export type AnnounceTracker = {
+	/** Start a fresh turn: forget the last announce and the tool-call count. */
 	reset: () => void
 	countToolCall: () => void
-	readonly toolCallsSinceAnnounce: number
+	/** Record an announce: the count starts over and the intention is kept. */
+	recordAnnounce: (intention: string) => void
+	readonly lastIntention: string | undefined
+	/** Tool calls run since the last announce or the last delivered reminder. */
+	readonly toolCallsSinceCheckpoint: number
+	/** True once at least `interval` tool calls have run since the checkpoint. */
+	reminderDue: (interval: number) => boolean
+	/** Call after a reminder was delivered so the next one waits an interval. */
+	markReminded: () => void
 }
 
 export function createTracker(): AnnounceTracker {
-	let toolCallsSinceAnnounce = 0
+	let toolCallsSinceCheckpoint = 0
+	let lastIntention: string | undefined
 	return {
 		reset() {
-			toolCallsSinceAnnounce = 0
+			toolCallsSinceCheckpoint = 0
+			lastIntention = undefined
 		},
 		countToolCall() {
-			toolCallsSinceAnnounce++
+			toolCallsSinceCheckpoint++
 		},
-		get toolCallsSinceAnnounce() {
-			return toolCallsSinceAnnounce
+		recordAnnounce(intention) {
+			toolCallsSinceCheckpoint = 0
+			lastIntention = intention
+		},
+		get lastIntention() {
+			return lastIntention
+		},
+		get toolCallsSinceCheckpoint() {
+			return toolCallsSinceCheckpoint
+		},
+		reminderDue(interval) {
+			return interval > 0 && toolCallsSinceCheckpoint >= interval
+		},
+		markReminded() {
+			toolCallsSinceCheckpoint = 0
 		},
 	}
 }
 
 // ---------------------------------------------------------------------------
-// Nag reminder injection
+// Reminder injection
 // ---------------------------------------------------------------------------
 
 type TextPart = { type: "text"; text: string }
 
 /** Structural slice of a chat message: role plus optional content parts. */
 export type ChatMessageLike = { role: string; content?: unknown }
+
+/**
+ * Text of the ephemeral status-check reminder. It quotes the last announce so
+ * the model can tell whether the task has changed, and asks for a new announce
+ * only in that case.
+ */
+export function buildReminder(lastIntention: string | undefined): string {
+	const status = lastIntention
+		? `your last announce was "${clip(lastIntention, MAX_TRANSCRIPT_CHARS)}"`
+		: "you have not called announce in this turn"
+	const ask = lastIntention
+		? "Only if you have since moved on to a different task or phase, call the announce tool with the new focus; otherwise continue without announcing."
+		: "If you are working on a task or phase the user cannot see, call the announce tool once with it; otherwise continue without announcing."
+	return `[reminder] Status check: ${status}. ${ask}`
+}
 
 /**
  * Append an ephemeral announce reminder to the last message, in place.
@@ -127,15 +166,12 @@ export type ChatMessageLike = { role: string; content?: unknown }
  */
 export function appendReminder(
 	messages: ChatMessageLike[],
-	toolCallsSinceAnnounce: number,
+	text: string,
 ): string | undefined {
 	const last = messages[messages.length - 1]
 	if (!last) return undefined
 
-	const reminder: TextPart = {
-		type: "text",
-		text: `[reminder] ${toolCallsSinceAnnounce} tool calls have run since your last announce. Call the announce tool now with a one-line status of what you are doing, then continue.`,
-	}
+	const reminder: TextPart = { type: "text", text }
 
 	if (last.role === "user") {
 		last.content =
@@ -300,28 +336,21 @@ export default function (pi: ExtensionAPI) {
 	})
 
 	pi.on("tool_call", (event) => {
-		if (event.toolName === TOOL_NAME) {
-			tracker.reset()
-		} else {
-			tracker.countToolCall()
-		}
+		// announce itself is recorded by its execute(), never counted.
+		if (event.toolName !== TOOL_NAME) tracker.countToolCall()
 	})
 
-	// Claude Code-style nag: while in announce debt, append an ephemeral
-	// reminder to the last message of the next LLM request. The `context`
-	// event works on a per-request deep copy, so the reminder never lands in
-	// the persisted transcript and is not sent again once announce is called.
+	// Sparse status check: every `nagAfterToolCalls` tool calls without an
+	// announce, append one ephemeral reminder to the last message of the next
+	// LLM request. It quotes the last announce and asks for a new one only if
+	// the task has changed since. The `context` event works on a per-request
+	// deep copy, so the reminder never lands in the persisted transcript.
 	pi.on("context", async (event, ctx) => {
-		const config = loadConfig(ctx)
-		if (tracker.toolCallsSinceAnnounce < resolveNagAfterToolCalls(config)) {
-			return
-		}
-		if (
-			appendReminder(event.messages, tracker.toolCallsSinceAnnounce) ===
-			undefined
-		) {
-			return
-		}
+		const interval = resolveNagAfterToolCalls(loadConfig(ctx))
+		if (!tracker.reminderDue(interval)) return
+		const text = buildReminder(tracker.lastIntention)
+		if (appendReminder(event.messages, text) === undefined) return
+		tracker.markReminded()
 		return { messages: event.messages }
 	})
 
@@ -329,14 +358,15 @@ export default function (pi: ExtensionAPI) {
 		name: TOOL_NAME,
 		label: "Announce",
 		description:
-			"Inform the user what you are about to do or are currently doing. Call it before starting a new step" +
+			"Inform the user what you are about to do or are currently doing. Call it when you begin a task or move to a new phase of the work, not before every tool batch. " +
 			"The message replaces the 'Working...' status line while you work. " +
 			"Use one plain line of at most ~12 words, naming files, commands, or the next step.",
 		promptSnippet:
 			"Broadcast a one-line status of what you are working on to the user",
 		promptGuidelines: [
-			`Call ${TOOL_NAME} with a one-line summary of what you are about to do before each batch of tool calls, and again whenever the focus of your work changes.`,
-			`Keep ${TOOL_NAME} messages short and specific (file names, commands, next step); do not call ${TOOL_NAME} more than once per batch.`,
+			`Call ${TOOL_NAME} once when you begin a task, and again only when you move to a meaningfully different task or phase of the work (for example from investigating to editing, or from editing to verifying).`,
+			`Do not call ${TOOL_NAME} before each batch of tool calls: several related reads, commands, or edits within one phase need no new announce.`,
+			`Keep ${TOOL_NAME} messages short and specific (files, commands, next step).`,
 		],
 		parameters: Type.Object({
 			intention: Type.String({
@@ -345,6 +375,7 @@ export default function (pi: ExtensionAPI) {
 			}),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+			tracker.recordAnnounce(params.intention)
 			showIntention(ctx, params.intention)
 			if (resolveTabTitle(loadConfig(ctx))) {
 				setTabTitle(ctx, sanitizeTitle(params.intention))

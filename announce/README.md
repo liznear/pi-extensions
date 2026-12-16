@@ -19,11 +19,15 @@ agent works instead of watching it grind through tool calls in silence.
 
 ## Reminders
 
-The tool's prompt instructions ask the model to announce before each batch of
-work. After three tool calls without an announcement, the extension adds a
-reminder to each subsequent model request until the model announces or a new
-user turn starts. Tool calls continue normally, and the reminder stays out of
-the saved transcript.
+The tool's prompt instructions ask the model to announce once when it begins a
+task, and again only when it moves to a meaningfully different task or phase —
+not before every batch of tool calls.
+
+As a fallback, every `nagAfterToolCalls` tool calls without an announce, the
+extension adds one reminder to the next model request. The reminder quotes the
+last announce and asks for a new one only if the model has since moved on to a
+different task or phase; otherwise the model continues without announcing. Tool
+calls continue normally, and the reminder stays out of the saved transcript.
 
 ## Configuration
 
@@ -32,13 +36,14 @@ Project config at `<cwd>/.pi/announce.json` overrides global config at
 
 ```json
 {
- "nagAfterToolCalls": 3,
+ "nagAfterToolCalls": 10,
  "tabTitle": true
 }
 ```
 
-- `nagAfterToolCalls` sets how many tool calls trigger a reminder. The default
-  is 3, and values are clamped to 1–50.
+- `nagAfterToolCalls` sets how many tool calls may run without an announce
+  before a status-check reminder is added. The default is 10, values are
+  clamped to 1–50, and `0` disables reminders.
 - `tabTitle` defaults to `true`. Set it to `false` to disable terminal tab title
   mirroring.
 
