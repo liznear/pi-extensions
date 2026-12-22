@@ -229,6 +229,10 @@ export function createMiniTaskExtension(options?: {
 			)
 		}
 
+		pi.events?.on?.("goal:widget-mounted", () => {
+			if (session && hasWidgetContent()) refresh(session)
+		})
+
 		function save(ctx: ExtensionContext, next: Task[]) {
 			pi.appendEntry(snapshotType, next)
 			tasks = next

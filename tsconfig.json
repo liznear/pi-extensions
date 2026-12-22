@@ -29,6 +29,7 @@
 		"longrun",
 		"resume-agents",
 		"mini-task",
+		"goal",
 		"scripts"
 	]
 }
