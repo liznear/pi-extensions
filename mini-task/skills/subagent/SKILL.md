@@ -1,6 +1,6 @@
 ---
 name: subagent
-description: Run one subagent or a parallel team of coding agents, with clickable Rex floating panes inside Rex and headless `pi -p` fallback outside Rex. Supports profiles (`scout`, `worker`, `reviewer`, `.pi/agents/*.md`), `model` override, `context: "fork"`, git worktrees, and intercom collaboration.
+description: 'Run one subagent or a parallel team of coding agents, with clickable Rex floating panes inside Rex and headless `pi -p` fallback outside Rex. Supports profiles (`scout`, `worker`, `reviewer`, `.pi/agents/*.md`), `model` override, `context: "fork"`, git worktrees, and intercom collaboration.'
 ---
 
 # Subagent
