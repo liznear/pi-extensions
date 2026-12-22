@@ -1,25 +1,24 @@
-# Mini Task
+# Mini Task & Subagent
 
-Mini Task tracks an ordered plan in Pi. The editor widget shows progress, and `/mini-task` opens the full plan with task IDs. Use `/mini-task off` or `/mini-task on` to toggle tracking.
+Unified task planning and subagent execution extension for Pi.
+
+## Subagents
+
+Use `subagent` to launch a single delegated agent (`task`) or a parallel team (`agents`), `subagent_status` to inspect progress, `subagent_close` to close early, and `subagent_agents` to list profiles.
+
+- **Inside Rex**: runs interactive Pi sessions in a clickable floating pane (stacked vertically per team/group) with `intercom` collaboration and live `program_status` polling.
+- **Outside Rex**: automatically falls back to headless `pi -p` child processes.
+- **Profiles & overrides**: built-in `scout`, `worker`, `reviewer`, plus `~/.pi/agent/agents/*.md` and `<cwd>/.pi/agents/*.md` (YAML frontmatter: `name`, `description`, `model`, `thinking`, `tools` / `allowed_tools`, body = system prompt). Supports per-call `model`, `thinking`, `tools`, `worktree`, and `context: "fresh" | "fork"`.
+- **Auto-cleanup**: once all subagents finish, they are automatically closed (panes closed, worktrees removed, branches kept) when the next user turn starts.
+
+## Mini Tasks
+
+Mini Task tracks an ordered plan in Pi in the same unified widget above the editor. Clicking a Rex-backed `subagent` task row directly toggles its floating pane.
 
 | Kind | Execution | Completion |
 | --- | --- | --- |
 | `todo` (default) | The current agent works in the current conversation. | Call `mini_task_done` with the task ID. |
 | `travel` | The current agent works in the current conversation. | Call `mini_task_handoff` with a summary. Pi rewinds to the start and injects the summary. Omit `next_step` to leave Pi idle. |
-| `subagent` | `mini_task_start` launches a `pi-subagents` profile in a fresh context. Supply `agent` and a self-contained `description`. | Mini Task records the outcome automatically. Synchronous output is returned from the tool. Set `async: true` for native background completion and result delivery. |
+| `subagent` | `mini_task_start` runs the task via the unified subagent engine (Rex floating pane inside Rex, headless `pi -p` outside Rex). Supports `agent`, `model`, `thinking`, `context`, `worktree`, and `async`. | Recorded automatically. Synchronous (`async: false`) returns output from the tool; `async: true` updates the task and sends a follow-up when done. |
 
-Plan with `mini_task_plan`, start the next task with `mini_task_start`, and inspect the current plan with `mini_task_tree`. Start siblings in listed order. Use `parent_id` for a nested task and list its group directly after the parent. `depends_on` requires the named tasks to finish first. A launched background subagent allows independent work to continue. Replanning preserves active tasks and the status of retained tasks with the same ID and title.
-
-```ts
-mini_task_plan({ tasks: [
-  { id: "inspect", title: "Inspect the implementation", kind: "travel" },
-  { id: "fix", title: "Apply the fix", depends_on: ["inspect"] },
-  {
-    id: "check", title: "Verify the fix", kind: "subagent", agent: "worker",
-    description: "Run the focused tests and report the results.",
-    depends_on: ["fix"], async: true,
-  },
-] })
-```
-
-Load this repository with `pi -ne -e <repo-path>`. Delegation also requires loading the `pi-subagents` extension. Travel command dispatch and the final-turn reminder use Pi 1.8 APIs.
+Once every task in a plan is `completed` or `cancelled`, the finished plan is automatically cleared when the next user turn starts. Use `/mini-task` to view the full plan with IDs, `/mini-task off|on` to toggle tracking, `/subagent-toggle <name>` to toggle a pane, and `/subagent-close [name|all]` to close agents.

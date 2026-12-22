@@ -1,10 +1,12 @@
 /**
- * Pure helpers of the Rex team extension: status mapping, result parsing, row layout, launch arguments.
+ * Pure helpers for subagent execution: status mapping, session result parsing,
+ * session forking, launch arguments, and summary formatting.
  */
-import { existsSync } from "node:fs"
+
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join } from "node:path"
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent"
 
 export type AgentStatus =
 	| "starting"
@@ -14,11 +16,15 @@ export type AgentStatus =
 	| "failed"
 	| "closed"
 
+export type AgentBackend = "rex" | "headless"
+
 export type LiveAgent = {
 	name: string
+	backend: AgentBackend
 	shown: boolean
 	status: AgentStatus
 	detail?: string
+	taskId?: string
 }
 
 /** A status after which the agent is left alone, unless its pane is shown. */
@@ -115,12 +121,32 @@ export function validateName(name: string): void {
 	}
 }
 
+/** Normalize an arbitrary task ID into a valid unique kebab-case agent name. */
+export function toAgentName(
+	id: string,
+	taken: ReadonlySet<string> = new Set(),
+): string {
+	const cleaned = id
+		.toLowerCase()
+		.replace(/[^a-z0-9-]+/g, "-")
+		.replace(/-+/g, "-")
+		.replace(/^-+|-+$/g, "")
+	const base = (cleaned || "agent").slice(0, 32).replace(/-+$/g, "") || "agent"
+	if (!taken.has(base)) return base
+	for (let n = 2; ; n++) {
+		const suffix = `-${n}`
+		const stem = base.slice(0, 32 - suffix.length).replace(/-+$/g, "") || "a"
+		const candidate = `${stem}${suffix}`
+		if (!taken.has(candidate)) return candidate
+	}
+}
+
 export function branchName(name: string): string {
-	return `rex-team/${name}`
+	return `subagent/${name}`
 }
 
 export function worktreeDir(repoRoot: string, name: string): string {
-	return join(homedir(), ".rex-team", "worktrees", basename(repoRoot), name)
+	return join(homedir(), ".pi-subagent", "worktrees", basename(repoRoot), name)
 }
 
 /** How to start a Pi like this one: the same script under the same node, else `pi` from PATH. */
@@ -136,31 +162,93 @@ export type PiArgs = {
 	task: string
 	sessionDir: string
 	sessionId: string
+	/** Pre-created forked session file to open instead of creating a fresh session. */
+	sessionFile?: string
+	/** Run non-interactively and exit when done (headless backend). */
+	print?: boolean
 	/** Trust project files in a checkout made for this agent. */
 	approve: boolean
+	model?: string
+	thinking?: string
+	tools?: string[]
+	appendSystemPrompt?: string
 }
 
 /** Arguments that start Pi on a task, with a named session kept out of the user's session list. */
 export function piArgs(agent: PiArgs): string[] {
-	return [
-		...(agent.approve ? ["--approve"] : []),
-		"--session-dir",
-		agent.sessionDir,
-		"--session-id",
-		agent.sessionId,
-		"--name",
-		agent.name,
-		"--",
-		agent.task,
-	]
+	const args: string[] = []
+	if (agent.print) args.push("-p")
+	if (agent.approve) args.push("--approve")
+	if (agent.model) args.push("--model", agent.model)
+	if (agent.thinking) args.push("--thinking", agent.thinking)
+	if (agent.tools?.length) args.push("--tools", agent.tools.join(","))
+	if (agent.appendSystemPrompt)
+		args.push("--append-system-prompt", agent.appendSystemPrompt)
+	if (agent.sessionFile) {
+		args.push("--session", agent.sessionFile)
+	} else {
+		args.push(
+			"--session-dir",
+			agent.sessionDir,
+			"--session-id",
+			agent.sessionId,
+		)
+	}
+	args.push("--name", agent.name, "--", agent.task)
+	return args
+}
+
+/**
+ * Fork the current session branch into a new JSONL session file with a known session ID,
+ * so both Rex and headless backends inherit the conversation history and keep deterministic IDs.
+ */
+export function writeForkedSession(
+	sessionManager: ExtensionContext["sessionManager"],
+	sessionDir: string,
+	sessionId: string,
+	cwd: string,
+): string {
+	const target = join(sessionDir, `${Date.now()}_${sessionId}.jsonl`)
+	const sourceFile = sessionManager.getSessionFile()
+	const header: Record<string, unknown> = {
+		type: "session",
+		version: 3,
+		id: sessionId,
+		timestamp: new Date().toISOString(),
+		cwd,
+	}
+	if (sourceFile) header.parentSession = sourceFile
+	const branch = sessionManager.getBranch()
+	if (branch.length > 0) {
+		const lines = [
+			JSON.stringify(header),
+			...branch.map((entry: unknown) => JSON.stringify(entry)),
+		]
+		writeFileSync(target, `${lines.join("\n")}\n`, "utf8")
+		return target
+	}
+	if (sourceFile && existsSync(sourceFile)) {
+		const rawLines = readFileSync(sourceFile, "utf8")
+			.split("\n")
+			.filter((line) => line.trim().length > 0)
+		const body = rawLines.slice(1)
+		writeFileSync(
+			target,
+			`${[JSON.stringify(header), ...body].join("\n")}\n`,
+			"utf8",
+		)
+		return target
+	}
+	writeFileSync(target, `${JSON.stringify(header)}\n`, "utf8")
+	return target
 }
 
 /** An agent's name and its intercom address, which is its Pi session ID. */
 export type Address = { name: string; id: string }
 
 /**
- * Appended to every agent's task: who is on the team and how to reach them. Agents are separate Pi
- * sessions, so the `intercom` tool, addressed by session ID, is how they talk to each other.
+ * Appended to every agent's task: who is on the team and how to reach them.
+ * Agents are separate Pi sessions, so the `intercom` tool, addressed by session ID, is how they talk.
  */
 export function teamNote(
 	me: Address,
@@ -169,10 +257,10 @@ export function teamNote(
 ): string {
 	const lines = [
 		"---",
-		`You are "${me.name}", one agent of a Rex team. The other agents are separate Pi sessions: reach them with the \`intercom\` tool, addressed by session ID.`,
+		`You are "${me.name}", a delegated subagent running in its own Pi session. Reach the lead or teammates with the \`intercom\` tool, addressed by session ID.`,
 		`Your own intercom session ID is ${me.id}.`,
 	]
-	if (lead) lines.push(`- The lead that started the team: ${lead}`)
+	if (lead) lines.push(`- The lead that started you: ${lead}`)
 	for (const peer of peers) lines.push(`- ${peer.name}: ${peer.id}`)
 	lines.push(
 		"Use intercom only when you need something from a teammate or the lead, and answer messages you get. Your final answer is collected for the lead automatically, so do not send it by intercom.",
@@ -180,13 +268,6 @@ export function teamNote(
 	return lines.join("\n")
 }
 
-type StatusColor = "accent" | "dim" | "warning" | "success" | "error"
-type Fg = (color: StatusColor, text: string) => string
-
-/**
- * One symbol per status. The font in use draws each of them two cells wide, so two spaces after the
- * icon line the names up; keep new icons in the same family (Geometric Shapes and Dingbats).
- */
 export const STATUS_ICON = {
 	starting: "○",
 	running: "●",
@@ -196,50 +277,17 @@ export const STATUS_ICON = {
 	closed: "■",
 } satisfies Record<AgentStatus, string>
 
-const STATUS_COLOR = {
+export const STATUS_COLOR = {
 	starting: "dim",
 	running: "accent",
 	"needs input": "warning",
 	done: "success",
 	failed: "error",
 	closed: "dim",
-} satisfies Record<AgentStatus, StatusColor>
-
-/** A row of the list: which line it is on, which agent, and where the row ends (column). */
-export type Hit = { row: number; name: string; end: number }
-
-/**
- * One line per agent under a header: a shown marker, the status icon and the name, followed by the
- * status text when there is something to say (a question, an error).
- */
-export function layoutRows(
-	agents: ReadonlyArray<LiveAgent>,
-	fg: Fg,
-	width: number,
-): { lines: string[]; hits: Hit[] } {
-	if (agents.length === 0) return { lines: [], hits: [] }
-	const lines = [truncateToWidth(fg("dim", "rex team"), width)]
-	const hits: Hit[] = []
-	agents.forEach((agent, index) => {
-		const color = STATUS_COLOR[agent.status]
-		let line = ` ${agent.shown ? "[x]" : "[ ]"} ${fg(color, STATUS_ICON[agent.status])}  ${agent.name}`
-		if (agent.detail)
-			line += `  ${fg(color, `${agent.status}: ${agent.detail}`)}`
-		line = truncateToWidth(line, width)
-		lines.push(line)
-		hits.push({ row: index + 1, name: agent.name, end: visibleWidth(line) })
-	})
-	return { lines, hits }
-}
-
-/** The agent whose row covers a cell of the list. */
-export function rowAt(
-	hits: readonly Hit[],
-	x: number,
-	y: number,
-): Hit | undefined {
-	return hits.find((hit) => hit.row === y && x < hit.end)
-}
+} as const satisfies Record<
+	AgentStatus,
+	"accent" | "dim" | "warning" | "success" | "error"
+>
 
 const RESULT_CAP = 6000
 
@@ -247,6 +295,8 @@ export type ReportAgent = LiveAgent & {
 	result?: string
 	worktree?: { dir: string; branch: string }
 	intercom?: string
+	profile?: string
+	model?: string
 }
 
 /** What the tools return: every agent with its status, where it worked, how to reach it, and its final answer. */
@@ -257,7 +307,10 @@ export function summarize(agents: ReadonlyArray<ReportAgent>): string {
 				? ` (branch ${agent.worktree.branch}, ${agent.worktree.dir})`
 				: ""
 			const detail = agent.detail ? ` (${agent.detail})` : ""
-			const reach = agent.intercom ? ` (intercom ${agent.intercom})` : ""
+			const reach =
+				agent.intercom && agent.backend === "rex"
+					? ` (intercom ${agent.intercom})`
+					: ""
 			const head = `## ${agent.name}: ${agent.status}${detail}${where}${reach}`
 			if (!agent.result) return head
 			const body =

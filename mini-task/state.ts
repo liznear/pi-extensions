@@ -17,7 +17,27 @@ export const TaskParams = Type.Object({
 		]),
 	),
 	agent: Type.Optional(
-		Type.String({ description: "pi-subagents profile for a subagent task." }),
+		Type.String({
+			description:
+				"Optional agent profile name (e.g. scout, worker, reviewer, or a .pi/agents/*.md profile).",
+		}),
+	),
+	model: Type.Optional(
+		Type.String({
+			description: "Optional model override for a subagent task.",
+		}),
+	),
+	thinking: Type.Optional(
+		Type.String({
+			description:
+				"Optional thinking level for a subagent task (off, minimal, low, medium, high, xhigh, max).",
+		}),
+	),
+	context: Type.Optional(
+		Type.Union([Type.Literal("fresh"), Type.Literal("fork")], {
+			description:
+				"Context mode for a subagent task: 'fresh' (default) starts clean; 'fork' inherits this conversation.",
+		}),
 	),
 	async: Type.Optional(
 		Type.Boolean({
@@ -42,6 +62,8 @@ export type Task = TaskSpec & {
 	status: TaskStatus
 	startEntryId?: string
 	runId?: string
+	/** Auto-registered entry (e.g. a standalone subagent launch); dropped by an explicit replan. */
+	ephemeral?: boolean
 }
 
 export const snapshotType = "mini-task-state"
@@ -102,7 +124,9 @@ export function validatePlan(
 ): string | undefined {
 	const byId = new Map(specs.map((task, index) => [task.id, { task, index }]))
 	if (byId.size !== specs.length) return "Task IDs must be unique."
-	const active = previous.filter((task) => task.status === "wip")
+	const active = previous.filter(
+		(task) => task.status === "wip" && !task.ephemeral,
+	)
 	for (const task of active) {
 		const replacement = byId.get(task.id)?.task
 		if (
@@ -137,15 +161,15 @@ export function validatePlan(
 			return `List ${task.id} within the contiguous group for parent ${task.parent_id}.`
 		}
 		ancestors.push(task.id)
-		if (
-			task.kind === "subagent" &&
-			(!task.agent?.trim() || !task.description?.trim())
-		) {
-			return `Subagent task ${task.id} requires an agent and a description with its brief.`
+		if (task.kind === "subagent" && !task.description?.trim()) {
+			return `Subagent task ${task.id} requires a description with its brief.`
 		}
 		if (
 			task.kind !== "subagent" &&
 			(task.agent !== undefined ||
+				task.model !== undefined ||
+				task.thinking !== undefined ||
+				task.context !== undefined ||
 				task.async !== undefined ||
 				task.worktree !== undefined)
 		) {

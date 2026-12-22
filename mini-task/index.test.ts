@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { SessionManager, type Theme } from "@earendil-works/pi-coding-agent"
 import { visibleWidth } from "@earendil-works/pi-tui"
-import extension from "./index.ts"
+import { createMiniTaskExtension } from "./index.ts"
+import type { HeadlessSpawn } from "./runner.ts"
 
 // SAFETY: These are the only theme methods the Mini Task renderers use.
 const plainTheme = {
@@ -9,8 +10,17 @@ const plainTheme = {
 	bold: (text: string) => text,
 } as Theme
 
-function harness() {
+function harness(options?: {
+	spawnHeadless?: HeadlessSpawn
+	exec?: (
+		bin: string,
+		args: string[],
+	) => Promise<{ code: number; stdout: string; stderr: string }>
+}) {
 	const sessionManager = SessionManager.inMemory()
+	const extension = createMiniTaskExtension({
+		spawnHeadless: options?.spawnHeadless,
+	})
 	type RenderedResult = {
 		content: { type: "text"; text: string }[]
 		details: { label: string }
@@ -63,6 +73,8 @@ function harness() {
 	) => { render(width: number): string[] }
 	let widget: Widget | undefined
 	const ctx = {
+		cwd: process.cwd(),
+		hasUI: true,
 		sessionManager,
 		ui: {
 			setWidget(_key: string, factory: Widget | undefined) {
@@ -100,6 +112,9 @@ function harness() {
 		sendUserMessage: (value: string, options: unknown) =>
 			dispatches.push([value, options]),
 		sendMessage: (value: unknown) => messages.push(value),
+		exec:
+			options?.exec ??
+			(async () => ({ code: 1, stdout: "", stderr: "not in rex" })),
 		events,
 	} as unknown as Parameters<typeof extension>[0])
 	emit("session_start")
@@ -119,7 +134,7 @@ function harness() {
 			cancelNavigation = true
 		},
 		rewind: () => commands.get("mini-task-handoff")?.("", ctx),
-		status: async () => (await call("tree")).content[0].text,
+		status: async () => (await call("tree")).content[0]?.text ?? "",
 		widget: (width: number) => widget?.(undefined, plainTheme).render(width),
 		receipt: (
 			name: string,
@@ -153,7 +168,7 @@ test("the editor widget keeps distinct task type icons visible beside long CJK t
 		"○ [>]",
 	])
 	expect(
-		lines.slice(1).map((line) => visibleWidth(line.split("检")[0])),
+		lines.slice(1).map((line) => visibleWidth(line.split("检")[0] ?? "")),
 	).toEqual([9, 9, 9, 9])
 	expect(lines.every((line) => visibleWidth(line) <= 26)).toBe(true)
 })
@@ -187,7 +202,7 @@ test("the travel receipt stays on one line and reveals the summary when expanded
 	const lines = receipt("handoff", handoff, 26) ?? []
 	expect(lines).toHaveLength(1)
 	expect(lines[0]).toContain("↶ Rewinding context")
-	expect(visibleWidth(lines[0])).toBeLessThanOrEqual(26)
+	expect(visibleWidth(lines[0] ?? "")).toBeLessThanOrEqual(26)
 	expect(receipt("handoff", handoff, 80, true)?.join("\n")).toContain(
 		"Keep this finding in context.",
 	)
@@ -304,7 +319,7 @@ test.each(["before handoff", "while waiting for idle"])(
 		})
 		if (userEntry) {
 			expect(dispatches).toEqual([])
-			expect(handoff.content[0].text).toContain("Inspection complete")
+			expect(handoff.content[0]?.text).toContain("Inspection complete")
 		} else {
 			userEntry = appendUser()
 		}
@@ -343,35 +358,42 @@ test("the final-turn reminder is bounded and never marks open work done", async 
 })
 
 test("synchronous subagent returns output and records completion", async () => {
-	const { call, status, events } = harness()
-	events.on("subagent:slash:request", (payload) => {
-		const request = payload as { requestId: string; params: unknown }
-		expect(request.params).toMatchObject({
-			task: child.description,
-			context: "fresh",
-			async: false,
-		})
-		events.emit("subagent:slash:response", {
-			requestId: request.requestId,
-			result: { content: [{ type: "text", text: "Child output" }] },
-		})
+	let spawnedCmd: string[] = []
+	const { call, status } = harness({
+		spawnHeadless: (command) => {
+			spawnedCmd = command
+			return {
+				done: Promise.resolve({
+					code: 0,
+					stdout: "Child output",
+					stderr: "",
+				}),
+				kill: () => {},
+			}
+		},
 	})
 	await call("plan", { tasks: [child] })
-	expect((await call("start", { id: child.id })).content[0].text).toBe(
+	expect((await call("start", { id: child.id })).content[0]?.text).toBe(
 		"Child output",
 	)
+	expect(spawnedCmd).toContain("-p")
+	expect(spawnedCmd).toContain(child.description)
 	expect(await status()).toContain("✓ child: Child")
 })
 
-test("async subagent blocks dependents only, then marks its matching run done", async () => {
-	const { call, status, events, emit } = harness()
-	events.on("subagent:slash:request", (payload) => {
-		const { requestId } = payload as { requestId: string }
-		events.emit("subagent:slash:started", { requestId })
-		events.emit("subagent:slash:response", {
-			requestId,
-			result: { content: [], details: { asyncId: "native-id" } },
-		})
+test("async subagent blocks dependents only, then marks its run done on completion", async () => {
+	let resolveChild!: (value: {
+		code: number
+		stdout: string
+		stderr: string
+	}) => void
+	const { call, status, emit } = harness({
+		spawnHeadless: () => ({
+			done: new Promise((resolve) => {
+				resolveChild = resolve
+			}),
+			kill: () => {},
+		}),
 	})
 	await call("plan", {
 		tasks: [
@@ -383,21 +405,52 @@ test("async subagent blocks dependents only, then marks its matching run done", 
 	await call("start", { id: child.id })
 	await call("start", { id: "a" })
 	await call("done", { id: "a" })
-	events.emit("subagent:async-complete", { runId: "unrelated", success: true })
 	await expect(call("start", { id: "b" })).rejects.toThrow(
 		"blocked until child completes",
 	)
 	emit("session_tree")
-	events.emit("subagent:async-complete", { runId: "native-id", success: true })
+	resolveChild({ code: 0, stdout: "Async output", stderr: "" })
+	await Bun.sleep(10)
 	await call("start", { id: "b" })
 	expect(await status()).toContain("✓ child: Child")
 })
 
-test("reports a missing pi-subagents extension and keeps the task retryable", async () => {
-	const { call, status } = harness()
+test("failed subagent keeps the task retryable", async () => {
+	const { call, status } = harness({
+		spawnHeadless: () => ({
+			done: Promise.resolve({ code: 1, stdout: "", stderr: "boom" }),
+			kill: () => {},
+		}),
+	})
 	await call("plan", { tasks: [child] })
-	await expect(call("start", { id: child.id })).rejects.toThrow(
-		"Load a compatible pi-subagents",
-	)
+	await expect(call("start", { id: child.id })).rejects.toThrow("boom")
 	expect(await status()).toContain("! child: Child")
+})
+
+test("auto-clears a fully completed plan when the next user turn starts", async () => {
+	const { call, emit, status, widget } = harness()
+	await call("plan", { tasks: [first, second] })
+	await call("start", { id: "a" })
+	await call("done", { id: "a" })
+
+	// Unfinished plan is preserved on a new user turn.
+	await emit("before_agent_start", { prompt: "keep going" })
+	expect(await status()).toContain("1/2 done")
+
+	await call("start", { id: "b" })
+	await call("done", { id: "b" })
+	expect(widget(60)).toBeDefined()
+
+	// Custom continuation (no prompt) does not clear the completed plan.
+	await emit("before_agent_start", { messageType: "custom" })
+	expect(await status()).toContain("2/2 done")
+
+	// Next user turn clears and persists the empty plan.
+	await emit("before_agent_start", {
+		messageType: "user",
+		prompt: "something new",
+	})
+	expect(widget(60)).toBeUndefined()
+	emit("session_tree")
+	expect(await status()).toBe("Mini tasks  0/0 done")
 })
