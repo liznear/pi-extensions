@@ -645,6 +645,56 @@ describe("goalExtension lifecycle integration", () => {
 		expect(h.getActiveTools()).not.toContain("update_goal")
 	})
 
+	test("wake-up delivered as a follow-up continuation (no before_agent_start) reactivates a waiting goal", async () => {
+		const h = createHarness()
+		await h.commands.get("goal")!.handler("Ship feature X", h.ctx)
+
+		const turn = async (index: number, text: string) => {
+			await h.emit("turn_start", { turnIndex: index, timestamp: Date.now() })
+			await h.emit("turn_end", {
+				turnIndex: index,
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text }],
+					usage: { input: 100, output: 50 },
+				},
+				toolResults: [],
+			})
+		}
+		const agentEnds = () =>
+			h.emit("agent_end", {
+				messages: [{ role: "assistant", stopReason: "stop", content: [] }],
+			})
+
+		// The agent starts a bg_cmd, marks the goal waiting and ends its run.
+		await turn(0, "Starting build")
+		await h.tools
+			.get("update_goal")!
+			.execute(
+				"c1",
+				{ status: "waiting", reason: "waiting for build" },
+				undefined,
+				undefined,
+				h.ctx,
+			)
+		await agentEnds()
+		expect(h.messages).toHaveLength(1)
+		expect(restoreGoal(h.ctx)?.status).toBe("waiting")
+
+		// A longrun/subagent wake-up arrives while the run is still finishing. Pi
+		// queues it as a follow-up and drains it with agent.continue(), which emits
+		// agent_start + turn_start but NOT before_agent_start.
+		await h.emit("agent_start", {})
+		expect(restoreGoal(h.ctx)?.status).toBe("active")
+
+		// The wake-up turn is accounted and the goal keeps continuing afterwards.
+		await turn(1, "Build finished, checking output")
+		expect(restoreGoal(h.ctx)?.usage.turns).toBe(2)
+		await agentEnds()
+		expect(h.messages).toHaveLength(2)
+		expect(restoreGoal(h.ctx)?.usage.continuations).toBe(1)
+	})
+
 	test("pauses active goal on reload and enforces turn budget with top-up resume", async () => {
 		const h = createHarness()
 		await h.commands.get("goal")!.handler("--turns 1 Quick task", h.ctx)

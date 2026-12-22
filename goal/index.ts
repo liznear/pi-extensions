@@ -406,17 +406,33 @@ export default function goalExtension(pi: ExtensionAPI) {
 		}
 	})
 
-	pi.on("before_agent_start", (_event, ctx) => {
-		if (currentGoal?.status === "waiting") {
-			currentGoal = {
-				...currentGoal,
-				status: "active",
-				reason: undefined,
-				recentFingerprints: [],
-				updatedAt: Date.now(),
-			}
-			persistGoal(ctx, currentGoal)
+	/**
+	 * A `waiting` goal resumes as soon as the next turn starts, whatever started
+	 * it (longrun wake-up, async subagent result, user message).
+	 */
+	function reactivateIfWaiting(ctx: ExtensionContext): void {
+		if (currentGoal?.status !== "waiting") return
+		currentGoal = {
+			...currentGoal,
+			status: "active",
+			reason: undefined,
+			recentFingerprints: [],
+			updatedAt: Date.now(),
 		}
+		persistGoal(ctx, currentGoal)
+	}
+
+	pi.on("before_agent_start", (_event, ctx) => {
+		reactivateIfWaiting(ctx)
+	})
+
+	// before_agent_start only fires once per run started through prompt(). Wake-ups
+	// that arrive while a run is still finishing are queued as follow-ups and
+	// drained by agent.continue(), which emits agent_start (and turn_start) but
+	// never before_agent_start. Without this hook the goal stays `waiting`, its
+	// wake-up turns are not accounted, and agent_end skips the continuation.
+	pi.on("agent_start", (_event, ctx) => {
+		reactivateIfWaiting(ctx)
 	})
 
 	pi.on("turn_start", () => {
