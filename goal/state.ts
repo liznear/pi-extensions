@@ -206,19 +206,60 @@ export function recordFingerprintAndCheckStall(
 	return { next, stalled }
 }
 
-/** Build a compact turn fingerprint from assistant text and tool calls/results. */
+/**
+ * Build a compact turn fingerprint from tool calls (name + arguments), tool
+ * error count, tool result text and assistant text. Only a turn that repeats
+ * the same actions and gets the same outcome yields the same fingerprint.
+ */
 export function computeTurnFingerprint(params: {
-	toolNames: string[]
+	toolCalls: Array<{ name: string; arguments?: unknown }>
 	toolErrorCount: number
 	assistantText: string
+	toolResultText?: string
 }): string {
-	const tools = params.toolNames.join(",") || "none"
+	const calls =
+		params.toolCalls
+			.map(
+				(call) =>
+					`${call.name}#${hashString(stableStringify(call.arguments ?? null))}`,
+			)
+			.join(",") || "none"
+	// Mask digit runs so timestamps, durations and PIDs in tool output cannot
+	// hide a result that is otherwise identical to the previous one.
+	const results = params.toolResultText
+		? hashString(params.toolResultText.replace(/\d+/g, "#"))
+		: "-"
 	const textHead = params.assistantText
 		.replace(/\s+/g, " ")
 		.trim()
 		.slice(0, 120)
 		.toLowerCase()
-	return `${tools}|err:${params.toolErrorCount}|${textHead}`
+	return `${calls}|err:${params.toolErrorCount}|res:${results}|${textHead}`
+}
+
+/** JSON with recursively sorted keys, so key order cannot hide an identical call. */
+function stableStringify(value: unknown): string {
+	if (Array.isArray(value)) {
+		return `[${value.map(stableStringify).join(",")}]`
+	}
+	if (value !== null && typeof value === "object") {
+		const record = value as Record<string, unknown>
+		return `{${Object.keys(record)
+			.sort()
+			.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+			.join(",")}}`
+	}
+	return JSON.stringify(value) ?? "null"
+}
+
+/** FNV-1a 32-bit hash in base36; keeps persisted fingerprints short. */
+function hashString(text: string): string {
+	let hash = 0x811c9dc5
+	for (let i = 0; i < text.length; i++) {
+		hash ^= text.charCodeAt(i)
+		hash = Math.imul(hash, 0x01000193) >>> 0
+	}
+	return hash.toString(36)
 }
 
 export function restoreGoal(ctx: ExtensionContext): GoalState | null {

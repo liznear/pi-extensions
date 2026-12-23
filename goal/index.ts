@@ -141,17 +141,21 @@ function extractAssistantText(content: unknown): string {
 		.join("\n")
 }
 
-function extractToolCallNames(content: unknown): string[] {
+function extractToolCalls(
+	content: unknown,
+): Array<{ name: string; arguments?: unknown }> {
 	if (!Array.isArray(content)) return []
 	return content
 		.filter(
-			(block): block is { type: "toolCall"; name: string } =>
+			(
+				block,
+			): block is { type: "toolCall"; name: string; arguments?: unknown } =>
 				Boolean(block) &&
 				typeof block === "object" &&
 				(block as { type?: string }).type === "toolCall" &&
 				typeof (block as { name?: unknown }).name === "string",
 		)
-		.map((block) => block.name)
+		.map((block) => ({ name: block.name, arguments: block.arguments }))
 }
 
 function formatBudgetFlags(budget: GoalBudget): string {
@@ -493,9 +497,12 @@ export default function goalExtension(pi: ExtensionAPI) {
 		if (nextStatus === "active" && !abortedOrErrored) {
 			const toolErrorCount = event.toolResults.filter((r) => r.isError).length
 			const fingerprint = computeTurnFingerprint({
-				toolNames: extractToolCallNames(msg.content),
+				toolCalls: extractToolCalls(msg.content),
 				toolErrorCount,
 				assistantText: extractAssistantText(msg.content),
+				toolResultText: event.toolResults
+					.map((result) => extractAssistantText(result.content))
+					.join("\n"),
 			})
 			const stall = recordFingerprintAndCheckStall(
 				currentGoal.recentFingerprints,

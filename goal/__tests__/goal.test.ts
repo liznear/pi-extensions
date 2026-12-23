@@ -174,7 +174,7 @@ describe("budget and stall detection", () => {
 
 	test("flags stall after repeated identical turn fingerprints", () => {
 		const fp = computeTurnFingerprint({
-			toolNames: ["bash"],
+			toolCalls: [{ name: "bash", arguments: { command: "npm test" } }],
 			toolErrorCount: 1,
 			assistantText: "Retrying the same failing command",
 		})
@@ -186,6 +186,99 @@ describe("budget and stall detection", () => {
 		}
 		const fourth = recordFingerprintAndCheckStall(recent, fp)
 		expect(fourth.stalled).toBe(true)
+	})
+
+	test("does not flag distinct text-less command_run batches that only share the tool name", () => {
+		// Regression: a normal code audit (four single-tool turns without prose)
+		// was paused as "stalled" because the fingerprint ignored arguments.
+		const batches = [
+			[
+				{
+					command_type: "bash",
+					parameters: { command: "git log -1; rg -n foo bot/src" },
+				},
+			],
+			[
+				{
+					command_type: "bash",
+					parameters: { command: "rg -n bar bot/src/risk.rs" },
+				},
+			],
+			[
+				{
+					command_type: "read",
+					parameters: { path: "bot/src/risk.rs", offset: 360 },
+				},
+			],
+			[
+				{
+					command_type: "read",
+					parameters: { path: "bot/src/dag_live.rs", offset: 675 },
+				},
+			],
+		]
+		let recent: string[] = []
+		for (const commands of batches) {
+			const fp = computeTurnFingerprint({
+				toolCalls: [{ name: "command_run", arguments: { commands } }],
+				toolErrorCount: 0,
+				assistantText: "",
+				toolResultText: "command_run: ok",
+			})
+			const res = recordFingerprintAndCheckStall(recent, fp)
+			expect(res.stalled).toBe(false)
+			recent = res.next
+		}
+	})
+
+	test("does not flag polling when the same call returns changing output", () => {
+		const call = {
+			name: "bg_cmd",
+			arguments: { action: "logs", id: "b19", lines: 2 },
+		}
+		let recent: string[] = []
+		for (const log of [
+			"compiling a",
+			"compiling b",
+			"compiling c",
+			"linking",
+		]) {
+			const fp = computeTurnFingerprint({
+				toolCalls: [call],
+				toolErrorCount: 0,
+				assistantText: "",
+				toolResultText: `Job b19 State: running PID: 60438\n${log}`,
+			})
+			const res = recordFingerprintAndCheckStall(recent, fp)
+			expect(res.stalled).toBe(false)
+			recent = res.next
+		}
+	})
+
+	test("identical calls with identical results still stall despite key order and timing noise", () => {
+		const fingerprintWith = (args: Record<string, unknown>, output: string) =>
+			computeTurnFingerprint({
+				toolCalls: [{ name: "bash", arguments: args }],
+				toolErrorCount: 0,
+				assistantText: "",
+				toolResultText: output,
+			})
+		const a = fingerprintWith(
+			{ command: "npm test", timeout: 30 },
+			"3 passed, 0 failed in 0.12s (pid 1234)",
+		)
+		const b = fingerprintWith(
+			{ timeout: 30, command: "npm test" },
+			"3 passed, 0 failed in 9.87s (pid 9876)",
+		)
+		expect(a).toBe(b)
+
+		let recent: string[] = []
+		for (let i = 0; i < 4; i++) {
+			const res = recordFingerprintAndCheckStall(recent, a)
+			recent = res.next
+			expect(res.stalled).toBe(i === 3)
+		}
 	})
 })
 
@@ -693,6 +786,68 @@ describe("goalExtension lifecycle integration", () => {
 		await agentEnds()
 		expect(h.messages).toHaveLength(2)
 		expect(restoreGoal(h.ctx)?.usage.continuations).toBe(1)
+	})
+
+	test("keeps working through consecutive text-less command_run turns instead of pausing as stalled", async () => {
+		const h = createHarness()
+		await h.commands.get("goal")!.handler("Ship feature X", h.ctx)
+
+		// Real sequence from a stalled-by-mistake session: the model audits code with
+		// one command_run per turn and no prose. Only the arguments differ.
+		const batches = [
+			[{ command_type: "bash", parameters: { command: "git log -1" } }],
+			[{ command_type: "bash", parameters: { command: "rg -n foo bot/src" } }],
+			[
+				{
+					command_type: "read",
+					parameters: { path: "bot/src/risk.rs", offset: 360 },
+				},
+			],
+			[
+				{
+					command_type: "read",
+					parameters: { path: "bot/src/dag_live.rs", offset: 675 },
+				},
+			],
+			[{ command_type: "edit", parameters: { path: "bot/src/risk.rs" } }],
+		]
+		for (const [i, commands] of batches.entries()) {
+			await h.emit("turn_start", { turnIndex: i, timestamp: Date.now() })
+			await h.emit("turn_end", {
+				turnIndex: i,
+				message: {
+					role: "assistant",
+					stopReason: "toolUse",
+					content: [
+						{
+							type: "toolCall",
+							id: `call-${i}`,
+							name: "command_run",
+							arguments: { commands },
+						},
+					],
+					usage: { input: 100, output: 20 },
+				},
+				toolResults: [
+					{
+						role: "toolResult",
+						toolCallId: `call-${i}`,
+						toolName: "command_run",
+						isError: false,
+						content: [
+							{ type: "text", text: `command_run: ${commands.length} ok` },
+						],
+					},
+				],
+			})
+			expect(restoreGoal(h.ctx)?.status).toBe("active")
+		}
+
+		await h.emit("agent_end", {
+			messages: [{ role: "assistant", stopReason: "stop", content: [] }],
+		})
+		expect(h.messages).toHaveLength(2)
+		expect(h.notifications).toEqual([])
 	})
 
 	test("pauses active goal on reload and enforces turn budget with top-up resume", async () => {
