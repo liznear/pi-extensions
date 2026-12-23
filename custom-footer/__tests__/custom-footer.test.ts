@@ -77,6 +77,20 @@ describe("custom-footer extension statuses", () => {
 		expect(line.indexOf("● Goal")).toBeLessThan(line.indexOf("◇ 1 sched"))
 	})
 
+	test("hides the always-on pi-lens and ponytail indicators", () => {
+		const lines = renderFooter({
+			"agent-profile": "🤖 Build",
+			"pi-lens-lsp": "LSP Inactive",
+			ponytail: "○ 🐴 ponytail: ⚡ FULL",
+			longrun: "● 1 cmd",
+		})
+		expect(lines).toHaveLength(1)
+		expect(lines[0]).toContain("Build")
+		expect(lines[0]).toContain("● 1 cmd")
+		expect(lines[0]).not.toContain("LSP Inactive")
+		expect(lines[0]).not.toContain("ponytail")
+	})
+
 	test("renders normally when no other extension set a status", () => {
 		const lines = renderFooter({ "agent-profile": "🤖 Build" })
 		expect(lines).toHaveLength(1)

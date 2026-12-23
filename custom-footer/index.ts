@@ -6,6 +6,14 @@ import {
 } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui"
 
+/**
+ * Extension statuses that never appear on this single-line footer. pi-lens and
+ * ponytail each publish an always-on indicator that pi's multi-line footer can
+ * afford; here it would crowd out model, usage and branch. ("agent-profile" is
+ * not listed because it is rendered as the leading agent name.)
+ */
+const HIDDEN_STATUS_KEYS = new Set(["pi-lens-lsp", "ponytail"])
+
 function formatCount(n: number): string {
 	if (n < 1_000) return `${n}`
 	if (n < 1_000_000) return `${(n / 1_000).toFixed(1)}K`
@@ -393,7 +401,9 @@ function applyCustomFooter(
 				// The built-in footer gives them their own line; this footer stays one line, so
 				// they join the left sections, sorted by key like pi does.
 				const otherStatuses = [...footerData.getExtensionStatuses().entries()]
-					.filter(([key]) => key !== "agent-profile")
+					.filter(
+						([key]) => key !== "agent-profile" && !HIDDEN_STATUS_KEYS.has(key),
+					)
 					.sort(([a], [b]) => a.localeCompare(b))
 					.map(([, text]) =>
 						text
