@@ -389,6 +389,21 @@ function applyCustomFooter(
 						: "-"
 				sections.push(`\x1b[34m${agentName}${ANSI_RESET}`)
 
+				// Every other extension status (longrun jobs/schedules, goal progress, ...).
+				// The built-in footer gives them their own line; this footer stays one line, so
+				// they join the left sections, sorted by key like pi does.
+				const otherStatuses = [...footerData.getExtensionStatuses().entries()]
+					.filter(([key]) => key !== "agent-profile")
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([, text]) =>
+						text
+							.replace(/[\r\n\t]/g, " ")
+							.replace(/ +/g, " ")
+							.trim(),
+					)
+					.filter((text) => text.length > 0)
+				sections.push(...otherStatuses)
+
 				if (ctx.model) {
 					const providerDisplay = ctx.modelRegistry.getProviderDisplayName(
 						ctx.model.provider,
