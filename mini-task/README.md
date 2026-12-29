@@ -13,7 +13,7 @@ Use `subagent` to launch a single delegated agent (`task`) or a parallel team (`
 
 ## Mini Tasks
 
-Mini Task tracks an ordered plan in Pi in the same unified widget above the editor. Clicking a Rex-backed `subagent` task row directly toggles its floating pane.
+Mini Task tracks an ordered plan in Pi in the same unified widget above the editor. The header ends with a fold marker: `▾` means click the `Mini tasks` header to fold the list into that one line, `▸` means click it again to unfold. Clicking a Rex-backed `subagent` task row directly toggles its floating pane.
 
 | Kind | Execution | Completion |
 | --- | --- | --- |

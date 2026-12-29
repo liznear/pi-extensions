@@ -144,6 +144,7 @@ export function createMiniTaskExtension(options?: {
 }) {
 	return function miniTask(pi: ExtensionAPI) {
 		let enabled = true
+		let collapsed = false
 		let tasks: Task[] = []
 		let pendingRewind: Rewind | undefined
 		let session: ExtensionContext | undefined
@@ -198,6 +199,8 @@ export function createMiniTaskExtension(options?: {
 									manager.agents,
 									theme,
 									width,
+									false,
+									collapsed,
 								),
 							}
 						}
@@ -220,8 +223,17 @@ export function createMiniTaskExtension(options?: {
 								return undefined
 							const hit = rowAt(layoutFor(event.width).hits, event.x, event.y)
 							if (!hit) return undefined
-							if (event.type === "click")
-								void manager.toggleByName(session, hit.name)
+							// Claim the press too, so pi routes the release and its click back here
+							// instead of starting a text selection or a double-click word pick.
+							if (event.type === "click") {
+								if (hit.kind === "collapse") {
+									collapsed = !collapsed
+									cache = undefined
+									tui?.requestRender?.()
+								} else {
+									void manager.toggleByName(session, hit.name)
+								}
+							}
 							return { handled: true }
 						},
 					}

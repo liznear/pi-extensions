@@ -4,6 +4,7 @@
  * - Renders the ordered mini-task plan tree when tasks exist.
  * - Inline-attaches live subagent state (toggle marker + detail) to linked subagent tasks,
  *   so clicking the task row toggles its Rex floating pane.
+ * - Clicking the section header folds the list into that one line; clicking it again unfolds it.
  * - Renders standalone subagents (started directly via the `subagent` tool) in a compact
  *   section underneath (or alone when no plan is active).
  */
@@ -29,8 +30,14 @@ export function taskKind(task: Task): [label: string, icon: string] {
 	return ["Todo", "[=]"]
 }
 
-/** A clickable row of the unified widget: line index, agent name, and visible end column. */
-export type Hit = { row: number; name: string; end: number }
+/**
+ * A clickable row of the unified widget: line index and visible end column, plus either the
+ * Rex agent whose pane a click toggles, or the section header that folds the list.
+ */
+export type Hit = { row: number; end: number } & (
+	| { kind: "agent"; name: string }
+	| { kind: "collapse" }
+)
 
 export function rowAt(
 	hits: readonly Hit[],
@@ -61,11 +68,32 @@ export function layoutUnified(
 	theme?: Theme,
 	width = Infinity,
 	showIds = false,
+	/** `undefined` renders a plain list; otherwise the header is a click target that folds the list to one line. */
+	collapsed?: boolean,
 ): { lines: string[]; hits: Hit[] } {
 	const lines: string[] = []
 	const hits: Hit[] = []
 	const fit = (line: string) =>
 		width === Infinity ? line : truncateToWidth(line, width)
+	// The header ends with a fold marker (▾ open, ▸ folded) and the whole row toggles it,
+	// so a glyph the terminal draws wider than pi counts it cannot miss.
+	const section = (text: string) => {
+		const mark = collapsed === undefined ? "" : collapsed ? "▸" : "▾"
+		const tail = mark ? `  ${theme ? theme.fg("muted", mark) : mark}` : ""
+		// Trim the text before the marker so a narrow terminal keeps the marker.
+		const body =
+			tail && Number.isFinite(width)
+				? truncateToWidth(text, width - visibleWidth(tail))
+				: fit(text)
+		const rendered = `${body}${tail}`
+		lines.push(rendered)
+		if (collapsed !== undefined)
+			hits.push({
+				kind: "collapse",
+				row: lines.length - 1,
+				end: Number.isFinite(width) ? width : visibleWidth(rendered),
+			})
+	}
 
 	const agentByTaskId = new Map<string, LiveAgent>()
 	const taskIds = new Set(tasks.map((task) => task.id))
@@ -77,14 +105,12 @@ export function layoutUnified(
 
 	if (tasks.length > 0) {
 		const done = tasks.filter((task) => task.status === "completed").length
-		const heading = `Mini tasks  ${done}/${tasks.length} done`
-		lines.push(
-			fit(
-				theme
-					? `${theme.bold("Mini tasks")}  ${theme.fg("muted", `${done}/${tasks.length} done`)}`
-					: heading,
-			),
+		section(
+			theme
+				? `${theme.bold("Mini tasks")}  ${theme.fg("muted", `${done}/${tasks.length} done`)}`
+				: `Mini tasks  ${done}/${tasks.length} done`,
 		)
+		if (collapsed) return { lines, hits }
 
 		const rows = (parent?: string, depth = 0) => {
 			for (const task of tasks) {
@@ -107,6 +133,7 @@ export function layoutUnified(
 				lines.push(rendered)
 				if (linked && linked.backend === "rex") {
 					hits.push({
+						kind: "agent",
 						row: rowIndex,
 						name: linked.name,
 						end: visibleWidth(rendered),
@@ -122,8 +149,8 @@ export function layoutUnified(
 		(agent) => !agent.taskId || !taskIds.has(agent.taskId),
 	)
 	if (standalone.length > 0) {
-		const header = theme ? theme.fg("dim", "subagents") : "subagents"
-		lines.push(fit(header))
+		section(theme ? theme.fg("dim", "subagents") : "subagents")
+		if (collapsed) return { lines, hits }
 		for (const agent of standalone) {
 			const color = STATUS_COLOR[agent.status]
 			const icon = theme
@@ -139,6 +166,7 @@ export function layoutUnified(
 			lines.push(rendered)
 			if (agent.backend === "rex") {
 				hits.push({
+					kind: "agent",
 					row: rowIndex,
 					name: agent.name,
 					end: visibleWidth(rendered),

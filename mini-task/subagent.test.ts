@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SessionManager, type Theme } from "@earendil-works/pi-coding-agent"
-import { visibleWidth } from "@earendil-works/pi-tui"
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui"
 import { createMiniTaskExtension } from "./index.ts"
 import {
 	discoverProfiles,
@@ -261,9 +261,21 @@ describe("unified widget", () => {
 		expect(lines[2]).toContain("needs input: Confirm?")
 		expect(lines[3]).toBe("subagents")
 		expect(lines[4]).toContain("●  ad-hoc")
-		expect(rowAt(hits, 4, 2)?.name).toBe("check")
-		expect(rowAt(hits, 4, 4)?.name).toBe("ad-hoc")
+		expect(rowAt(hits, 4, 2)).toMatchObject({ kind: "agent", name: "check" })
+		expect(rowAt(hits, 4, 4)).toMatchObject({ kind: "agent", name: "ad-hoc" })
 		expect(rowAt(hits, 4, 0)).toBeUndefined()
+	})
+
+	test("ends the header with the fold marker and keeps it when the line is trimmed", () => {
+		const task = { id: "a", title: "First", status: "pending" as const }
+		const open = layoutUnified([task], [], plainTheme, 80, false, false)
+		expect(open.lines).toEqual(["Mini tasks  0/1 done  ▾", "  ○ [=]  First"])
+		expect(open.hits).toEqual([{ kind: "collapse", row: 0, end: 80 }])
+		const folded = layoutUnified([task], [], plainTheme, 12, false, true)
+		expect(folded.lines).toHaveLength(1)
+		// truncateToWidth wraps its ellipsis in reset escapes.
+		expect(stripTerminalSequences(folded.lines[0] ?? "")).toBe("Mini t...  ▸")
+		expect(visibleWidth(folded.lines[0] ?? "")).toBe(12)
 	})
 })
 
@@ -478,7 +490,7 @@ describe("unified subagent + mini-task integration", () => {
 			// Launches auto-register as subagent tasks in the SAME plan tree and header.
 			// wait:false marks the batch async, so rows show the [>] async-agent icon.
 			const lines = h.widget()?.render(80) ?? []
-			expect(lines[0]).toBe("Mini tasks  0/2 done")
+			expect(lines[0]).toBe("Mini tasks  0/2 done  ▾")
 			expect(lines[1]).toContain("● [>]  alpha")
 			expect(lines[2]).toContain("● [>]  beta")
 			// Click row 1 ("alpha") to toggle its Rex layer.
@@ -499,7 +511,7 @@ describe("unified subagent + mini-task integration", () => {
 			h.finishBlock("block-2", "Beta done")
 			await Bun.sleep(60)
 			expect(h.messages).toHaveLength(1)
-			expect((h.widget()?.render(80) ?? [])[0]).toBe("Mini tasks  2/2 done")
+			expect((h.widget()?.render(80) ?? [])[0]).toBe("Mini tasks  2/2 done  ▾")
 
 			// Custom follow-up turn does NOT clear.
 			await h.emit("before_agent_start", { messageType: "custom" })
@@ -566,7 +578,48 @@ describe("unified subagent + mini-task integration", () => {
 		expect(listed).toContain("- reviewer")
 
 		// The sync launch auto-completes its ephemeral task in the shared header.
-		expect((h.widget()?.render(80) ?? [])[0]).toBe("Mini tasks  1/1 done")
+		expect((h.widget()?.render(80) ?? [])[0]).toBe("Mini tasks  1/1 done  ▾")
+	})
+
+	test("folds the list to its header on a header click and unfolds on the next one", async () => {
+		const h = unifiedHarness({ inRex: true })
+		try {
+			await h.call("subagent", {
+				agents: [{ name: "alpha", task: "do alpha" }],
+				worktree: false,
+			})
+			const mouse = (type: string, y: number) =>
+				h.widget()?.handleMouse?.({ type, x: 2, y, width: 80 })
+			// Launching minimizes the layer once, so only a "normal" state marks a pane toggle.
+			const paneToggles = () =>
+				h.apiCalls.filter(
+					(c) =>
+						c.method === "session.set_layer_state" && c.args.state === "normal",
+				)
+			expect(h.widget()?.render(80) ?? []).toHaveLength(2)
+
+			// The press is claimed too, so pi routes the release and its click back to the header.
+			expect(mouse("press", 0)).toEqual({ handled: true })
+			expect(mouse("click", 0)).toEqual({ handled: true })
+			expect(h.widget()?.render(80)).toEqual(["Mini tasks  0/1 done  ▸"])
+
+			// A folded list exposes no pane rows, even where the row used to be.
+			expect(mouse("click", 1)).toBeUndefined()
+			expect(paneToggles()).toEqual([])
+
+			// The fold survives the widget rebuilds that track agent progress.
+			h.finishBlock("block-1", "Alpha done")
+			await Bun.sleep(60)
+			expect(h.widget()?.render(80)).toEqual(["Mini tasks  1/1 done  ▸"])
+
+			expect(mouse("click", 0)).toEqual({ handled: true })
+			expect(h.widget()?.render(80)).toHaveLength(2)
+			expect(mouse("click", 1)).toEqual({ handled: true })
+			await Bun.sleep(10)
+			expect(paneToggles()).toHaveLength(1)
+		} finally {
+			h.emit("session_shutdown")
+		}
 	})
 
 	test("restores the agent registry across reload so rows stay clickable and cleanup still closes panes", async () => {
@@ -583,7 +636,7 @@ describe("unified subagent + mini-task integration", () => {
 		try {
 			// The restored agent row is linked and clickable.
 			const lines = second.widget()?.render(80) ?? []
-			expect(lines[0]).toBe("Mini tasks  0/1 done")
+			expect(lines[0]).toBe("Mini tasks  0/1 done  ▾")
 			expect(lines[1]).toContain("● [>]  alpha")
 			second.widget()?.handleMouse?.({ type: "click", x: 3, y: 1, width: 80 })
 			await Bun.sleep(10)
@@ -598,7 +651,7 @@ describe("unified subagent + mini-task integration", () => {
 			second.finishBlock("block-1", "Alpha done")
 			await Bun.sleep(800)
 			expect((second.widget()?.render(80) ?? [])[0]).toBe(
-				"Mini tasks  1/1 done",
+				"Mini tasks  1/1 done  ▾",
 			)
 
 			// The next user turn closes the re-attached pane and clears the plan.

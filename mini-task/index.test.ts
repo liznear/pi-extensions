@@ -182,7 +182,7 @@ test("restores a legacy task whose parent was removed by replanning", async () =
 	})
 	emit("session_start")
 
-	expect(widget(60)).toEqual(["Mini tasks  0/1 done", "  ● [<]  First"])
+	expect(widget(60)).toEqual(["Mini tasks  0/1 done  ▾", "  ● [<]  First"])
 	await call("handoff", { id: first.id, summary: "Finished" })
 	expect(await status()).toContain("1/1 done")
 })
