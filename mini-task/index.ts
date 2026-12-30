@@ -284,6 +284,15 @@ export function createMiniTaskExtension(options?: {
 			session = undefined
 			pendingRewind = undefined
 		})
+		// A tool turn already has a next model call. Let status consume results first.
+		pi.on("turn_end", ({ toolResults }, ctx) => {
+			if (toolResults.length && !ctx.signal?.aborted)
+				manager.flushResults("steer")
+		})
+		pi.on("agent_settled", (event) => {
+			const aborted = "aborted" in event && event.aborted === true
+			manager.flushResults("followUp", !aborted)
+		})
 		pi.on("before_agent_start", async (event, ctx) => {
 			// A reminder or subagent follow-up is a custom continuation, not a new user turn.
 			if (!event.prompt) return
@@ -451,7 +460,7 @@ export function createMiniTaskExtension(options?: {
 			description:
 				"Run one subagent (with `task`) or a parallel team (with `agents`). " +
 				"Inside Rex, each agent runs as an interactive Pi in a clickable floating pane with intercom support; " +
-				"outside Rex, agents run headlessly via `pi -p`. Returns at once by default and delivers results as a follow-up message once all finish.",
+				"outside Rex, agents run headlessly via `pi -p`. Returns at once by default and delivers unread results once all finish.",
 			promptSnippet:
 				"Start one subagent (`task`, optional `agent`/`model`/`context`/`worktree`) or a parallel team (`agents[{name, task, ...}]`); `wait: true` blocks for results",
 			promptGuidelines: [
@@ -593,7 +602,7 @@ export function createMiniTaskExtension(options?: {
 					content: [
 						{
 							type: "text",
-							text: `Started ${summary} ${where}. Results will arrive as a follow-up message once all finish. Call subagent_status to inspect status sooner.`,
+							text: `Started ${summary} ${where}. Unread results will arrive once all finish. Call subagent_status to inspect progress sooner.`,
 						},
 					],
 					details: reportOf(started).details,
@@ -612,9 +621,7 @@ export function createMiniTaskExtension(options?: {
 					content: [
 						{
 							type: "text",
-							text: manager.agents.length
-								? summarize(manager.agents)
-								: "No agents.",
+							text: manager.statusReport(),
 						},
 					],
 					details: {},

@@ -73,6 +73,7 @@ function harness(options?: {
 	) => { render(width: number): string[] }
 	let widget: Widget | undefined
 	const ctx = {
+		isIdle: () => true,
 		cwd: process.cwd(),
 		hasUI: true,
 		sessionManager,

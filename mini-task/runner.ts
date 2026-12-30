@@ -68,6 +68,7 @@ export type ManagedAgent = {
 	detail?: string
 	result?: string
 	resultRead?: boolean
+	reportedByStatus?: boolean
 	busy?: boolean
 	group?: string
 	taskId?: string
@@ -111,7 +112,7 @@ export type LaunchBatchOptions = {
 	wait?: boolean
 	group?: string
 	signal?: AbortSignal
-	/** Whether to send a follow-up message once all agents in the batch finish (when wait is false). */
+	/** Whether to deliver unread results when the async batch finishes. */
 	notifyOnComplete?: boolean
 	/** Validate explicit names strictly (used by standalone subagent tool) vs normalizing task IDs. */
 	strictNames?: boolean
@@ -180,6 +181,7 @@ export class AgentManager {
 	private readonly waiters = new Set<() => void>()
 	private readonly headlessKillers = new Map<string, () => void>()
 	private readonly finalized = new Set<string>()
+	private readonly pendingResults: ManagedAgent[] = []
 	private rexBin: string | undefined
 	private pollTimer: ReturnType<typeof setInterval> | undefined
 	private polling = false
@@ -477,7 +479,19 @@ export class AgentManager {
 		})
 	}
 
-	sendFollowUp(list: ReadonlyArray<ManagedAgent>): void {
+	statusReport(): string {
+		for (const agent of this.agents) {
+			// Rex can show done while the session file is still being read.
+			if (this.finalized.has(agent.intercom)) agent.reportedByStatus = true
+		}
+		return summarize(this.agents) || "No agents."
+	}
+
+	flushResults(deliverAs: "steer" | "followUp", triggerTurn = true): void {
+		const list = this.pendingResults
+			.splice(0)
+			.filter((a) => !a.reportedByStatus)
+		if (!list.length) return
 		const sent = this.pi.sendMessage(
 			{
 				customType: "subagent",
@@ -487,7 +501,7 @@ export class AgentManager {
 					agents: list.map(({ name, status }) => ({ name, status })),
 				},
 			},
-			{ triggerTurn: true, deliverAs: "followUp" },
+			{ triggerTurn, deliverAs },
 		)
 		void Promise.resolve(sent).catch(() => undefined)
 	}
@@ -680,7 +694,10 @@ export class AgentManager {
 		}
 
 		if (options.notifyOnComplete !== false) {
-			this.whenFinal(started, () => this.sendFollowUp(started))
+			this.whenFinal(started, () => {
+				this.pendingResults.push(...started)
+				if (ctx.isIdle()) this.flushResults("followUp")
+			})
 		}
 		return started
 	}

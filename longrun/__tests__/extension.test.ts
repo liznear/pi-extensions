@@ -302,6 +302,79 @@ describe("longrunExtension integration", () => {
 		})
 	}
 
+	for (const read of [
+		{ lines: 1 },
+		{ sinceLastRead: true },
+		{ grep: "done" },
+	]) {
+		test(`finished logs consume only that job's queued exit ${JSON.stringify(read)}`, async () => {
+			const h = createStubHarness(testDir)
+			longrunExtension(h.pi, { baseDir: testDir, matchDebounceMs: 10_000 })
+			await h.emit("session_start")
+			h.setIdle(false)
+			const bg = (params: Record<string, unknown>) =>
+				h.tools
+					.get("bg_cmd")!
+					.execute("call", params, undefined, undefined, h.ctx)
+			try {
+				await bg({
+					action: "start",
+					command: "echo READY; echo done",
+					wakeOnMatch: "READY",
+					wakeNote: "check the report",
+				})
+				await bg({ action: "start", command: "exit 7" })
+				const deadline = Date.now() + 2_000
+				while (h.statuses.get("longrun") && Date.now() < deadline) {
+					await Bun.sleep(10)
+				}
+				expect(h.statuses.get("longrun")).toBeUndefined()
+				const result = await bg({ action: "logs", id: "b1", ...read })
+				await expect(
+					bg({ action: "logs", id: "b2", grep: "/[/" }),
+				).rejects.toThrow()
+				await h.emit("turn_end", { toolResults: [result] })
+				h.setIdle(true)
+				await h.emit("agent_settled")
+				expect(h.sentMessages).toHaveLength(1)
+				const wake = h.sentMessages[0]!.message.content
+				expect(wake).toContain("b2 exited with code 7")
+				expect(wake).not.toContain("b1 exited")
+				const content = result.content[0]!
+				if (content.type !== "text") throw new Error("Expected text logs")
+				expect(content.text).toContain("State: exited (exitCode=0)")
+				expect(content.text).toContain("Note: check the report")
+				expect(content.text).toContain("> READY")
+			} finally {
+				await h.emit("session_shutdown")
+			}
+		})
+	}
+
+	test("reading a running job does not suppress a later timeout", async () => {
+		const h = createStubHarness(testDir)
+		longrunExtension(h.pi, { baseDir: testDir })
+		await h.emit("session_start")
+		h.setIdle(false)
+		const bg = (params: Record<string, unknown>) =>
+			h.tools
+				.get("bg_cmd")!
+				.execute("call", params, undefined, undefined, h.ctx)
+		try {
+			await bg({ action: "start", command: "sleep 10", timeoutSeconds: 0.1 })
+			const result = await bg({ action: "logs", id: "b1" })
+			const deadline = Date.now() + 2_000
+			while (h.statuses.get("longrun") && Date.now() < deadline) {
+				await Bun.sleep(10)
+			}
+			await h.emit("turn_end", { toolResults: [result] })
+			expect(h.sentMessages).toHaveLength(1)
+			expect(h.sentMessages[0]!.message.content).toContain("b1 timed out")
+		} finally {
+			await h.emit("session_shutdown")
+		}
+	})
+
 	for (const exitBeforeSettle of [false, true]) {
 		test(
 			exitBeforeSettle

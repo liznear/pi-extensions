@@ -24,7 +24,7 @@ description: 'Run one subagent or a parallel team of coding agents, with clickab
 
 ## While agents run
 
-- `wait: false` is the default: `subagent` returns immediately, and results arrive as a follow-up message once all agents finish.
+- With the default `wait: false`, `subagent` returns immediately. Once all agents finish, only results you haven't already received through `subagent_status` arrive automatically.
 - Pass `wait: true` only when the next step immediately needs the results.
 - Use `subagent_status` to check status and completed answers sooner.
 - In Rex, `needs input` (`⌛`) means a dialog or login waits for the user in that pane; tell the user to click its row.

@@ -570,10 +570,7 @@ export class ProcessManager {
 				? `exited with code ${code}`
 				: `terminated by signal ${signal ?? "unknown"}`
 
-		const bodyLines = [
-			`Job \`${entry.info.id}\` (${entry.info.name}) ${statusSummary} (duration: ${duration}).`,
-			`Command: \`${entry.info.command}\``,
-			`Log file: \`${entry.info.logPath}\``,
+		const reminder = [
 			...(entry.info.wakeNote ? [`Note: ${entry.info.wakeNote}`] : []),
 			...(pendingMatches.length > 0
 				? [
@@ -582,6 +579,12 @@ export class ProcessManager {
 						...pendingMatches.slice(0, 10).map((l) => `  > ${l}`),
 					]
 				: []),
+		].join("\n")
+		const bodyLines = [
+			`Job \`${entry.info.id}\` (${entry.info.name}) ${statusSummary} (duration: ${duration}).`,
+			`Command: \`${entry.info.command}\``,
+			`Log file: \`${entry.info.logPath}\``,
+			...(reminder ? [reminder] : []),
 			...(tail
 				? ["", "Log tail:", "```text", tail, "```"]
 				: ["", "(no output)"]),
@@ -599,6 +602,7 @@ export class ProcessManager {
 				state: entry.info.state,
 				exitCode: code,
 				signal,
+				reminder,
 				durationMs: entry.info.endedAt - entry.info.startedAt,
 				logPath: entry.info.logPath,
 			},

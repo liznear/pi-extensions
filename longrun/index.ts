@@ -443,6 +443,12 @@ export default function longrunExtension(
 					if (!job) {
 						throw new Error(`Unknown job "${params.id}".`)
 					}
+					let body: string
+					const details: {
+						job: BackgroundJob
+						matches?: number
+						bytesRead?: number
+					} = { job }
 					if (params.grep) {
 						const grepRes = mgr.grepLogs(
 							job.id,
@@ -452,34 +458,31 @@ export default function longrunExtension(
 						if ("error" in grepRes) {
 							throw new Error(grepRes.error)
 						}
-						const body =
+						details.matches = grepRes.matches.length
+						body =
 							grepRes.matches.length > 0
 								? grepRes.matches.join("\n")
 								: `(no lines matched ${params.grep})`
-						return {
-							content: [
-								{ type: "text", text: formatJobDetailsText(job, body) },
-							],
-							details: { job, matches: grepRes.matches.length },
-						}
-					}
-					if (params.sinceLastRead) {
+					} else if (params.sinceLastRead) {
 						const delta = mgr.readNewOutput(job.id, "tool", params.lines ?? 60)
-						const body = delta.hasNewOutput
+						details.bytesRead = delta.bytesRead
+						body = delta.hasNewOutput
 							? delta.text
 							: "(no new output since last read)"
-						return {
-							content: [
-								{ type: "text", text: formatJobDetailsText(job, body) },
-							],
-							details: { job, bytesRead: delta.bytesRead },
-						}
+					} else {
+						body = mgr.readTail(job.id, params.lines ?? 50)
 					}
-					const tail = mgr.readTail(job.id, params.lines ?? 50)
-					return {
-						content: [{ type: "text", text: formatJobDetailsText(job, tail) }],
-						details: { job },
+
+					// A successful log read already reports the exit. Keep any extra wake instructions.
+					let text = formatJobDetailsText(job, body)
+					const index = pendingExits.findIndex(
+						(event) => event.jobId === job.id,
+					)
+					if (index >= 0) {
+						const reminder = pendingExits.splice(index, 1)[0]?.details?.reminder
+						if (reminder) text += `\n\n${reminder}`
 					}
+					return { content: [{ type: "text", text }], details }
 				}
 
 				case "watch": {

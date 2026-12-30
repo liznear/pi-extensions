@@ -281,6 +281,7 @@ describe("unified widget", () => {
 
 function unifiedHarness(options: {
 	inRex: boolean
+	busy?: boolean
 	spawnHeadless?: HeadlessSpawn
 	sessionManager?: ReturnType<typeof SessionManager.inMemory>
 }) {
@@ -298,7 +299,7 @@ function unifiedHarness(options: {
 	type Handler = (event: Record<string, unknown>, ctx: unknown) => unknown
 	const tools = new Map<string, Tool>()
 	const handlers = new Map<string, Handler>()
-	const messages: unknown[] = []
+	const messages: { content: string; options: unknown }[] = []
 	const closedBlocks: string[] = []
 	const apiCalls: { method: string; args: Record<string, unknown> }[] = []
 	const blockStates = new Map<string, { state: string; msg?: string }>()
@@ -321,6 +322,7 @@ function unifiedHarness(options: {
 		| undefined
 
 	const ctx = {
+		isIdle: () => !options.busy,
 		cwd: process.cwd(),
 		hasUI: true,
 		sessionManager,
@@ -441,7 +443,8 @@ function unifiedHarness(options: {
 		appendEntry: (name: string, data: unknown) =>
 			sessionManager.appendCustomEntry(name, data),
 		sendUserMessage: () => {},
-		sendMessage: (value: unknown) => messages.push(value),
+		sendMessage: ({ content }: { content: string }, options: unknown) =>
+			messages.push({ content, options }),
 		exec,
 		events: { on: () => () => {}, emit: () => {} },
 	} as unknown as Parameters<typeof ext>[0])
@@ -530,6 +533,91 @@ describe("unified subagent + mini-task integration", () => {
 			h.emit("session_shutdown")
 		}
 	})
+
+	test("status consumes finished team results before a queued wake can start another turn", async () => {
+		const h = unifiedHarness({ inRex: true, busy: true })
+		try {
+			await h.call("subagent", {
+				agents: [
+					{ name: "alpha", task: "do alpha" },
+					{ name: "beta", task: "do beta" },
+				],
+				worktree: false,
+			})
+			h.finishBlock("block-1", "Alpha done")
+			await Bun.sleep(60)
+			expect((await h.call("subagent_status")).content[0]?.text).toContain(
+				"Alpha done",
+			)
+			h.emit("turn_end", { toolResults: [{}] })
+			h.finishBlock("block-2", "Beta done")
+			await Bun.sleep(60)
+			const status = (await h.call("subagent_status")).content[0]?.text
+			expect(status).toContain("Alpha done")
+			expect(status).toContain("Beta done")
+			h.emit("turn_end", { toolResults: [{}] })
+			h.emit("agent_settled")
+			expect(h.messages).toEqual([])
+		} finally {
+			h.emit("session_shutdown")
+		}
+	})
+
+	test("a tool turn gets only unread results, including failures", async () => {
+		const h = unifiedHarness({ inRex: true, busy: true })
+		try {
+			await h.call("subagent", {
+				agents: [
+					{ name: "alpha", task: "do alpha" },
+					{ name: "beta", task: "do beta" },
+				],
+				worktree: false,
+			})
+			h.finishBlock("block-1", "Alpha done")
+			await Bun.sleep(60)
+			await h.call("subagent_status")
+			h.finishBlock("block-2", "", "error")
+			await Bun.sleep(60)
+			expect(h.messages).toEqual([])
+			h.emit("turn_end", { toolResults: [{}] })
+			expect(h.messages[0]?.options).toEqual({
+				triggerTurn: true,
+				deliverAs: "steer",
+			})
+			expect(h.messages[0]?.content).toContain("beta: failed")
+			expect(h.messages[0]?.content).not.toContain("alpha")
+			h.emit("agent_settled")
+			expect(h.messages).toHaveLength(1)
+		} finally {
+			h.emit("session_shutdown")
+		}
+	})
+
+	test.each([false, true])(
+		"late results share one follow-up (aborted=%s)",
+		async (aborted) => {
+			const h = unifiedHarness({
+				inRex: false,
+				busy: true,
+				spawnHeadless: () => ({
+					done: Promise.resolve({ code: 0, stdout: "done", stderr: "" }),
+					kill: () => {},
+				}),
+			})
+			await h.call("subagent", { name: "alpha", task: "do alpha" })
+			await h.call("subagent", { name: "beta", task: "do beta" })
+			h.emit("turn_end", { toolResults: [] })
+			expect(h.messages).toEqual([])
+			h.emit("agent_settled", { aborted })
+			expect(h.messages).toHaveLength(1)
+			expect(h.messages[0]?.content).toContain("alpha: done")
+			expect(h.messages[0]?.content).toContain("beta: done")
+			expect(h.messages[0]?.options).toEqual({
+				deliverAs: "followUp",
+				triggerTurn: !aborted,
+			})
+		},
+	)
 
 	test("falls back to headless pi -p outside Rex with profile, model, and context fork", async () => {
 		const commands: string[][] = []
